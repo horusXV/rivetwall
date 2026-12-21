@@ -12,6 +12,24 @@ pub enum IpRange {
 }
 
 impl IpRange {
+    pub(crate) fn intersection(self, other: Self) -> Option<Self> {
+        match (self, other) {
+            (Self::V4 { start: a, end: b }, Self::V4 { start: c, end: d }) if a <= d && c <= b => {
+                Some(Self::V4 {
+                    start: a.max(c),
+                    end: b.min(d),
+                })
+            }
+            (Self::V6 { start: a, end: b }, Self::V6 { start: c, end: d }) if a <= d && c <= b => {
+                Some(Self::V6 {
+                    start: a.max(c),
+                    end: b.min(d),
+                })
+            }
+            _ => None,
+        }
+    }
+
     pub fn contains(&self, ip: IpAddr) -> bool {
         match (*self, ip) {
             (IpRange::V4 { start, end }, IpAddr::V4(v4)) => v4 >= start && v4 <= end,

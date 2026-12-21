@@ -133,7 +133,7 @@ impl Desktop {
     }
 
     pub(super) fn inspect_app_identity(&mut self, path: &str, cx: &mut Context<Self>) {
-        let key = path.to_ascii_lowercase();
+        let key = path.to_lowercase();
         if self.app_identities.contains_key(&key) || !self.app_identity_pending.insert(key.clone())
         {
             return;
@@ -169,7 +169,7 @@ impl Desktop {
         doc.rules
             .iter()
             .zip(&doc.flags[doc.apps.len()..])
-            .filter(|(r, _)| r.apps.iter().any(|a| a.eq_ignore_ascii_case(path)))
+            .filter(|(r, _)| r.apps.iter().any(|a| rivet_policy::same_app(a, path)))
             .fold((0, 0), |(n, k), (_, enabled)| {
                 (n + 1, k + usize::from(*enabled))
             })
@@ -448,7 +448,7 @@ impl Desktop {
                     .model
                     .doc
                     .app_zones
-                    .get(&self.model.doc.apps[i].to_ascii_lowercase());
+                    .get(&self.model.doc.apps[i].to_lowercase());
                 on |= zones.is_some_and(|zs| zs.values().any(|a| *a == Action::Allow));
                 let active = self.rule_counts(i).1;
                 let keep = match self.app_filter {
@@ -636,7 +636,7 @@ impl Desktop {
                     && self.selected_rule == Some(i))
         };
         let zones = if apps {
-            doc.app_zones.get(&doc.apps[i].to_ascii_lowercase())
+            doc.app_zones.get(&doc.apps[i].to_lowercase())
         } else {
             None
         };
@@ -697,7 +697,7 @@ impl Desktop {
         if apps {
             let path = &doc.apps[i];
             let (total, active) = self.rule_counts(i);
-            let count = div().w(px(64.)).flex_shrink_0().flex().justify_center();
+            let count = div().w(px(46.)).flex_shrink_0().flex().justify_center();
             let count = if total == 0 {
                 count
                     .font_family("Consolas")
@@ -1052,7 +1052,7 @@ impl Desktop {
             let hash_path = path.clone();
             let exists = std::path::Path::new(path).is_file();
             let missing = self.missing.contains(path);
-            let id_key = path.to_ascii_lowercase();
+            let id_key = path.to_lowercase();
             let id_cached = self.app_identities.get(&id_key).cloned();
             let id_loading = self.app_identity_pending.contains(&id_key);
             let live_conns = self
@@ -1065,7 +1065,7 @@ impl Desktop {
                         .filter(|c| {
                             c.path
                                 .as_deref()
-                                .is_some_and(|p| p.eq_ignore_ascii_case(path))
+                                .is_some_and(|p| rivet_policy::same_app(p, path))
                         })
                         .count()
                 })
@@ -1076,7 +1076,7 @@ impl Desktop {
                 .filter(|e| {
                     e.app
                         .as_deref()
-                        .is_some_and(|p| p.eq_ignore_ascii_case(path))
+                        .is_some_and(|p| rivet_policy::same_app(p, path))
                 })
                 .map(|e| e.count)
                 .sum();
@@ -1150,8 +1150,11 @@ impl Desktop {
                             .parent_path
                             .clone()
                             .unwrap_or_else(|| par.parent_name.clone());
-                        let label =
-                            format!("Родитель: {} (PID {})", par.parent_name, par.parent_pid);
+                        let label = if par.parent_path.is_some() {
+                            format!("Родитель: {} (PID {})", par.parent_name, par.parent_pid)
+                        } else {
+                            format!("Родитель: {}", par.parent_name)
+                        };
                         c.child(
                             div()
                                 .id("insp-parent-copy")
@@ -1165,7 +1168,7 @@ impl Desktop {
                                     cx.write_to_clipboard(gpui::ClipboardItem::new_string(
                                         copy_parent.clone(),
                                     ));
-                                    d.notice = "Путь родительского процесса скопирован".into();
+                                    d.notice = "Данные родительского процесса скопированы".into();
                                     cx.notify();
                                 })),
                         )
@@ -1385,7 +1388,7 @@ impl Desktop {
                     )
                     .child({
                         use rivet_policy::zone::NetworkZone;
-                        let mut zone_btns = div().flex().flex_wrap().gap_1();
+                        let mut zone_btns = div().flex().flex_col().gap_1();
                         for (zi, (label, zone)) in [
                             ("Интернет", NetworkZone::Wan),
                             ("LAN", NetworkZone::Lan),
@@ -1396,7 +1399,6 @@ impl Desktop {
                         .into_iter()
                         .enumerate()
                         {
-                            let app_path = path.clone();
                             let state = self
                                 .model
                                 .doc
@@ -1404,44 +1406,78 @@ impl Desktop {
                                 .get(&id_key)
                                 .and_then(|zs| zs.get(&zone))
                                 .copied();
-                            zone_btns = zone_btns.child(
-                                btn_soft(("insp-zone", zi), label, None, p)
-                                    .when(state == Some(Action::Allow), |b| {
-                                        b.bg(rgb(p.green_soft)).text_color(rgb(p.green))
-                                    })
-                                    .when(state == Some(Action::Block), |b| {
-                                        b.bg(rgb(p.red_soft)).text_color(rgb(p.red))
-                                    })
-                                    .h(px(24.))
-                                    .px_2()
-                                    .text_size(px(11.5))
-                                    .on_click(cx.listener(move |d, _, _, cx| {
-                                        let key = app_path.to_ascii_lowercase();
-                                        if state == Some(Action::Block) {
-                                            if let Some(zs) = d.model.doc.app_zones.get_mut(&key) {
-                                                zs.remove(&zone);
-                                                if zs.is_empty() {
-                                                    d.model.doc.app_zones.remove(&key);
-                                                }
-                                            }
-                                            d.model.rebuild();
-                                        } else if let Err(err) = d.model.set_app_zone(
-                                            &app_path,
-                                            zone,
-                                            if state.is_some() || on {
-                                                Action::Block
-                                            } else {
-                                                Action::Allow
-                                            },
-                                        ) {
-                                            d.notice = err;
-                                            cx.notify();
-                                            return;
-                                        }
-                                        d.notice = format!("{label} · сохраните изменения");
-                                        cx.notify();
-                                    })),
+                            let mut row = div().flex().items_center().gap_1().child(
+                                div()
+                                    .flex_1()
+                                    .text_size(px(12.))
+                                    .text_color(rgb(p.text))
+                                    .child(label),
                             );
+                            for (choice, (value, caption, fg, bg, border)) in [
+                                (None, "Авто", p.text_secondary, p.surface, p.border_strong),
+                                (
+                                    Some(Action::Allow),
+                                    "Да",
+                                    p.green,
+                                    p.green_soft,
+                                    p.green_border,
+                                ),
+                                (Some(Action::Block), "Нет", p.red, p.red_soft, p.red_border),
+                            ]
+                            .into_iter()
+                            .enumerate()
+                            {
+                                let app = path.clone();
+                                let active = value == state;
+                                row = row.child(
+                                    div()
+                                        .id(("zone-state", zi * 3 + choice))
+                                        .flex()
+                                        .items_center()
+                                        .justify_center()
+                                        .w(px(if choice == 0 { 46. } else { 36. }))
+                                        .h(px(23.))
+                                        .rounded_md()
+                                        .border_1()
+                                        .border_color(rgb(if active {
+                                            border
+                                        } else {
+                                            p.surface_alt
+                                        }))
+                                        .bg(rgb(if active { bg } else { p.surface_alt }))
+                                        .text_size(px(11.5))
+                                        .font_weight(if active {
+                                            FontWeight::SEMIBOLD
+                                        } else {
+                                            FontWeight::NORMAL
+                                        })
+                                        .text_color(rgb(if active { fg } else { p.text_muted }))
+                                        .cursor_pointer()
+                                        .hover(move |el| {
+                                            el.border_color(rgb(border)).text_color(rgb(fg))
+                                        })
+                                        .child(caption)
+                                        .on_click(cx.listener(move |d, _, _, cx| {
+                                            if active {
+                                                return;
+                                            }
+                                            if let Some(action) = value {
+                                                if let Err(e) =
+                                                    d.model.set_app_zone(&app, zone, action)
+                                                {
+                                                    d.notice = e;
+                                                    cx.notify();
+                                                    return;
+                                                }
+                                            } else {
+                                                d.model.clear_app_zone(&app, zone);
+                                            }
+                                            d.notice = format!("{label} · сохраните изменения");
+                                            cx.notify()
+                                        })),
+                                );
+                            }
+                            zone_btns = zone_btns.child(row);
                         }
                         div()
                             .p_2()
@@ -1454,9 +1490,15 @@ impl Desktop {
                                 div()
                                     .text_size(px(11.))
                                     .text_color(rgb(p.text_muted))
-                                    .child("Зоны · разрешить → запретить → сбросить"),
+                                    .child("Доступ по зонам"),
                             )
                             .child(zone_btns)
+                            .child(
+                                div()
+                                    .text_size(px(11.))
+                                    .text_color(rgb(p.text_muted))
+                                    .child("Авто — использовать общие настройки"),
+                            )
                     })
                     .child(
                         Button::new("temporary")
@@ -1806,10 +1848,17 @@ impl Desktop {
         )
     }
 
-    pub(super) fn table(&self, q: &str, compact: bool, cx: &mut Context<Self>) -> impl IntoElement {
+    pub(super) fn table(
+        &self,
+        q: &str,
+        width: gpui::Pixels,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
         let p = self.palette();
         let rows = self.visible_rows(q);
         let apps = self.tab == Tab::Apps;
+        let compact = width < px(if apps { 1440. } else { 1320. });
+        let narrow = width < px(if apps { 1160. } else { 1050. });
         let all_folded = self.folded.iter().all(|&f| f);
 
         let mut seg = div()
@@ -1874,60 +1923,66 @@ impl Desktop {
             .border_color(rgb(p.border))
             .flex_shrink_0()
             .child(seg)
-            .child(div().flex_1().min_w(px(8.)))
-            .child(
-                btn_ghost(
-                    "sort-btn",
-                    if apps && self.newest {
-                        "Сначала новые"
-                    } else if self.reverse {
-                        "Я → А"
-                    } else {
-                        "А → Я"
-                    },
-                    Some(I::ArrowDownUp),
-                    p,
+            .child(div().flex_1().min_w(px(4.)))
+            .when(!narrow, |bar| {
+                bar.child(
+                    btn_ghost(
+                        "sort-btn",
+                        if apps && self.newest {
+                            "Сначала новые"
+                        } else if self.reverse {
+                            "Я → А"
+                        } else {
+                            "А → Я"
+                        },
+                        Some(I::ArrowDownUp),
+                        p,
+                    )
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        if apps && this.reverse {
+                            this.reverse = false;
+                            this.newest = true
+                        } else if apps && this.newest {
+                            this.newest = false
+                        } else {
+                            this.reverse = !this.reverse;
+                        }
+                        cx.notify()
+                    })),
                 )
-                .on_click(cx.listener(move |this, _, _, cx| {
-                    if apps && this.reverse {
-                        this.reverse = false;
-                        this.newest = true
-                    } else if apps && this.newest {
-                        this.newest = false
-                    } else {
-                        this.reverse = !this.reverse;
-                    }
-                    cx.notify()
-                })),
-            )
-            .child(
-                btn_ghost(
-                    "fold-btn",
-                    if all_folded {
-                        "Развернуть"
-                    } else {
-                        "Свернуть"
-                    },
-                    Some(if all_folded {
-                        I::ChevronsUpDown
-                    } else {
-                        I::ChevronsDownUp
-                    }),
-                    p,
+                .child(
+                    btn_ghost(
+                        "fold-btn",
+                        if all_folded {
+                            "Развернуть"
+                        } else {
+                            "Свернуть"
+                        },
+                        Some(if all_folded {
+                            I::ChevronsUpDown
+                        } else {
+                            I::ChevronsDownUp
+                        }),
+                        p,
+                    )
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        let next = !all_folded;
+                        this.folded = [next, next];
+                        cx.notify()
+                    })),
                 )
-                .on_click(cx.listener(move |this, _, _, cx| {
-                    let next = !all_folded;
-                    this.folded = [next, next];
-                    cx.notify()
-                })),
-            )
+            })
             .child({
                 let cols_owner = cx.weak_entity();
                 let cols = self.settings.columns.clone();
                 let compact_paths = self.settings.show_filenames_only;
                 Button::new(if apps { "apps-cols" } else { "rules-cols" })
                     .small()
-                    .label("Столбцы ▾")
+                    .label(if narrow {
+                        "Вид ▾"
+                    } else {
+                        "Столбцы ▾"
+                    })
                     .dropdown_menu(move |menu, _, _| {
                         let check = |on: bool, name: &str| {
                             if on {
@@ -1935,6 +1990,53 @@ impl Desktop {
                             } else {
                                 format!("     {name}")
                             }
+                        };
+                        let menu = if narrow {
+                            let menu = menu
+                                .item(menus::command(
+                                    &cols_owner,
+                                    "По имени · А → Я",
+                                    I::ArrowDownUp,
+                                    |d, _, _| {
+                                        d.reverse = false;
+                                        d.newest = false;
+                                    },
+                                ))
+                                .item(menus::command(
+                                    &cols_owner,
+                                    "По имени · Я → А",
+                                    I::ArrowDownUp,
+                                    |d, _, _| {
+                                        d.reverse = true;
+                                        d.newest = false;
+                                    },
+                                ));
+                            let menu = if apps {
+                                menu.item(menus::command(
+                                    &cols_owner,
+                                    "Сначала новые",
+                                    I::FileClock,
+                                    |d, _, _| {
+                                        d.reverse = false;
+                                        d.newest = true;
+                                    },
+                                ))
+                            } else {
+                                menu
+                            };
+                            menu.item(menus::command(
+                                &cols_owner,
+                                if all_folded {
+                                    "Развернуть группы"
+                                } else {
+                                    "Свернуть группы"
+                                },
+                                I::ChevronsDownUp,
+                                move |d, _, _| d.folded = [!all_folded; 2],
+                            ))
+                            .separator()
+                        } else {
+                            menu
                         };
                         if apps {
                             menu.item(menus::command(

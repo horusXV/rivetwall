@@ -176,6 +176,25 @@ fn trust_pill(label: impl Into<gpui::SharedString>, fg: u32, bg: u32, border: u3
 }
 
 impl NotifyPopup {
+    fn can_save_decision(&self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let Some(view) = self.desktop.upgrade() else {
+            return false;
+        };
+        let d = view.read(cx);
+        if !d.model.dirty() && d.editor.is_none() && !d.opening {
+            return true;
+        }
+        let answer=window.prompt(gpui::PromptLevel::Info,
+            "В профиле есть незавершённые изменения",
+            Some("Сохраните или отмените правки в главном окне, затем повторите действие. Запрос останется в очереди."),
+            &["Понятно"],cx);
+        cx.spawn(async move |_, _| {
+            let _ = answer.await;
+        })
+        .detach();
+        false
+    }
+
     pub(super) fn open(
         desktop: Entity<Desktop>,
         cx: &mut App,
@@ -364,7 +383,7 @@ impl NotifyPopup {
     }
 
     fn ensure_app_metadata(&mut self, path: &str, cx: &mut Context<Self>) {
-        let key = path.to_ascii_lowercase();
+        let key = path.to_lowercase();
         if (self.icons.contains_key(&key) && self.signers.contains_key(&key))
             || !self.pending_apps.insert(key.clone())
         {
@@ -538,7 +557,7 @@ impl Render for NotifyPopup {
         self.ensure_ipcheck(remote_ip, ipcheck_enabled, cx);
 
         let is_system_kernel = active.app_display.eq_ignore_ascii_case("System");
-        let app_key = exe_path.as_deref().map(str::to_ascii_lowercase);
+        let app_key = exe_path.as_deref().map(str::to_lowercase);
         let large_icon = app_key
             .as_deref()
             .and_then(|k| self.icons.get(k))
@@ -913,7 +932,10 @@ impl Render for NotifyPopup {
                             .hover(move |s| s.bg(rgb(p.hover)))
                             .child(icon(I::Check, p.green))
                             .child("Разрешить везде (все сети)")
-                            .on_click(cx.listener(move |this, _, _, cx| {
+                            .on_click(cx.listener(move |this, _, window, cx| {
+                                if !this.can_save_decision(window, cx) {
+                                    return;
+                                }
                                 this.timer_menu_open = false;
                                 let _ = d_all.update(cx, |d, cx| {
                                     d.allow_app_from_alert(&target_all, cx);
@@ -944,7 +966,10 @@ impl Render for NotifyPopup {
                             .hover(move |s| s.bg(rgb(p.hover)))
                             .child(icon(I::Network, p.accent))
                             .child(div().truncate().child(port_label))
-                            .on_click(cx.listener(move |this, _, _, cx| {
+                            .on_click(cx.listener(move |this, _, window, cx| {
+                                if !this.can_save_decision(window, cx) {
+                                    return;
+                                }
                                 this.timer_menu_open = false;
                                 let _ = d_port.update(cx, |d, cx| {
                                     d.allow_scoped_rule_from_alert(&ev_port, true, cx);
@@ -966,7 +991,10 @@ impl Render for NotifyPopup {
                             .hover(move |s| s.bg(rgb(p.hover)))
                             .child(icon(I::Globe, p.accent))
                             .child(div().truncate().child(addr_label))
-                            .on_click(cx.listener(move |this, _, _, cx| {
+                            .on_click(cx.listener(move |this, _, window, cx| {
+                                if !this.can_save_decision(window, cx) {
+                                    return;
+                                }
                                 this.timer_menu_open = false;
                                 let _ = d_addr.update(cx, |d, cx| {
                                     d.allow_scoped_rule_from_alert(&ev_addr, false, cx);
@@ -1422,7 +1450,12 @@ impl Render for NotifyPopup {
                                     })
                                     .on_click(cx.listener({
                                         let d_weak = weak_desktop.clone();
-                                        move |this, _, _, cx| {
+                                        move |this, _, window, cx| {
+                                            if log_view::allow_target(&deny_event).is_some()
+                                                && !this.can_save_decision(window, cx)
+                                            {
+                                                return;
+                                            }
                                             this.timer_menu_open = false;
                                             this.endpoints_open = false;
                                             let _ = d_weak.update(cx, |d, cx| {
@@ -1458,17 +1491,22 @@ impl Render for NotifyPopup {
                                                 let ev_zone = event.clone();
                                                 el.cursor_pointer()
                                                     .hover(move |s| s.bg(rgb(p.accent_hover)))
-                                                    .on_click(cx.listener(move |this, _, _, cx| {
-                                                        this.timer_menu_open = false;
-                                                        this.endpoints_open = false;
-                                                        let _ = d_weak.update(cx, |d, cx| {
-                                                            d.decide_zone_from_alert(
-                                                                &ev_zone,
-                                                                Action::Allow,
-                                                                cx,
-                                                            );
-                                                        });
-                                                    }))
+                                                    .on_click(cx.listener(
+                                                        move |this, _, window, cx| {
+                                                            if !this.can_save_decision(window, cx) {
+                                                                return;
+                                                            }
+                                                            this.timer_menu_open = false;
+                                                            this.endpoints_open = false;
+                                                            let _ = d_weak.update(cx, |d, cx| {
+                                                                d.decide_zone_from_alert(
+                                                                    &ev_zone,
+                                                                    Action::Allow,
+                                                                    cx,
+                                                                );
+                                                            });
+                                                        },
+                                                    ))
                                             })
                                             .when(allow_target.is_none(), |el| el.opacity(0.4))
                                             .child(icon(I::Check, p.accent_fg))

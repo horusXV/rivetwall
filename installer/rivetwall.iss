@@ -1,5 +1,5 @@
 #define MyAppName "Rivetwall"
-#define MyAppVersion "1.0.1"
+#define MyAppVersion "1.0.2"
 #define MyAppPublisher "horusXV"
 #define MyAppURL "https://github.com/horusXV/rivetwall"
 #define MyAppExeName "Rivetwall.exe"

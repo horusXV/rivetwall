@@ -141,12 +141,12 @@ impl Palette {
             border_strong: 0x354357,
             text: 0xf0f4fa,
             text_secondary: 0x9aa8bd,
-            text_muted: 0x6c7c93,
-            accent: 0x3b82f6,
-            accent_hover: 0x4f91ff,
+            text_muted: 0x95a3b8,
+            accent: 0x72a9ff,
+            accent_hover: 0x8dbaff,
             accent_soft: 0x152842,
             accent_border: 0x274c7d,
-            accent_fg: 0xffffff,
+            accent_fg: 0x09172a,
             green: 0x34d399,
             green_soft: 0x0f2b22,
             green_border: 0x1e5643,
@@ -178,16 +178,16 @@ impl Palette {
             border_strong: 0xcbd5e1,
             text: 0x0f172a,
             text_secondary: 0x475569,
-            text_muted: 0x64748b,
+            text_muted: 0x526279,
             accent: 0x2563eb,
             accent_hover: 0x1d4ed8,
             accent_soft: 0xeff6ff,
             accent_border: 0xbfdbfe,
             accent_fg: 0xffffff,
-            green: 0x059669,
+            green: 0x047450,
             green_soft: 0xecfdf5,
             green_border: 0xa7f3d0,
-            red: 0xdc2626,
+            red: 0xc32222,
             red_soft: 0xfef2f2,
             red_border: 0xfecaca,
             amber: 0xb45309,
@@ -484,6 +484,26 @@ mod tests {
             initial.accent
         );
     }
+    #[test]
+    fn default_text_is_readable_on_status_surfaces() {
+        for p in [Palette::light(), Palette::dark()] {
+            for (fg, bg) in [
+                (p.text_muted, p.surface_alt),
+                (p.text_muted, p.sidebar),
+                (p.green, p.green_soft),
+                (p.red, p.red_soft),
+                (p.accent_fg, p.accent),
+                (p.accent, p.surface),
+            ] {
+                let (a, b) = (luminance(fg), luminance(bg));
+                assert!(
+                    (a.max(b) + 0.05) / (a.min(b) + 0.05) >= 4.5,
+                    "{fg:x} on {bg:x}"
+                );
+            }
+        }
+    }
+
     #[test]
     fn extreme_accents_stay_readable() {
         for dark in [true, false] {

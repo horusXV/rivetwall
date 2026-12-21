@@ -246,3 +246,47 @@ fn full_access_clears_previous_zone_exceptions() {
     assert!(m.policy.app_zones.is_empty());
     assert!(m.policy.allowed_apps.iter().any(|a| a == path));
 }
+
+#[test]
+fn reset_single_zone_preserves_other_decisions_and_removes_empty_map() {
+    use rivet_policy::NetworkZone::*;
+    let mut m = model();
+    let path = r"C:\Tools\Chat.exe";
+    m.set_app_zone(path, Loopback, Action::Allow).unwrap();
+    m.set_app_zone(path, Wan, Action::Block).unwrap();
+    let key = path.to_ascii_lowercase();
+    m.clear_app_zone(&key, Wan);
+    assert_eq!(m.policy.app_zones[&key], [(Loopback, Action::Allow)].into());
+    m.clear_app_zone(path, Loopback);
+    assert!(m.policy.app_zones.is_empty());
+    assert!(m.backup().is_ok());
+}
+
+#[test]
+fn yandex_music_uses_one_identity_for_disk_and_wfp_paths() {
+    use rivet_policy::NetworkZone::*;
+    let mut m = model();
+    let disk = r"C:\Программы\YandexMusic\Яндекс Музыка.exe";
+    let event = disk.to_lowercase();
+    let i = m.add_app(disk).unwrap();
+    let rules = m.doc.rules.len();
+    assert_eq!(i, m.set_app_zone(&event, Loopback, Action::Allow).unwrap());
+    assert_eq!(i, m.set_app_zone(disk, Loopback, Action::Allow).unwrap());
+    assert_eq!(m.doc.rules.len(), rules);
+    let restored = Model::from_backup(&m.backup().unwrap()).unwrap();
+    for app in [disk, event.as_str()] {
+        for (remote, expected) in [
+            ("127.0.0.1:10808", Action::Allow),
+            ("[::1]:10808", Action::Allow),
+            ("203.0.113.1:443", Action::Block),
+        ] {
+            let flow = Flow {
+                app,
+                remote: remote.parse().unwrap(),
+                direction: Direction::Out,
+                protocol: 6,
+            };
+            assert_eq!(restored.policy.explain(&flow).action, expected);
+        }
+    }
+}

@@ -97,20 +97,32 @@ fn validate_rule(r: &Rule, paths: &HashSet<String>) -> Result<(), String> {
     }
     if r.apps
         .iter()
-        .any(|a| !a.contains(['*', '?']) && !paths.contains(&a.to_ascii_lowercase()))
+        .any(|a| !a.contains(['*', '?']) && !paths.contains(&a.to_lowercase()))
     {
         return Err("Неизвестное приложение".into());
     }
     Ok(())
 }
 impl Document {
+    // Profiles created with ASCII-only folding may carry mixed-case zone keys.
+    fn normalize_zone_keys(&mut self) -> Result<(), String> {
+        for (path, zones) in std::mem::take(&mut self.app_zones) {
+            let merged = self.app_zones.entry(path.to_lowercase()).or_default();
+            for (zone, action) in zones {
+                if merged.insert(zone, action).is_some_and(|old| old != action) {
+                    return Err("Конфликт настроек зоны для одного приложения".into());
+                }
+            }
+        }
+        Ok(())
+    }
     fn validate(&self) -> Result<(), String> {
         if self.flags.len() != self.apps.len() + self.rules.len() {
             return Err("Неверное количество флагов".into());
         }
         let mut paths = HashSet::new();
         for app in &self.apps {
-            if !valid_path(app) || !paths.insert(app.to_ascii_lowercase()) {
+            if !valid_path(app) || !paths.insert(app.to_lowercase()) {
                 return Err("Некорректный путь или повтор приложения".into());
             }
         }
@@ -129,16 +141,25 @@ impl Document {
 }
 impl Model {
     pub fn new(mut p: Profile) -> Self {
-        let mut seen: HashSet<_> = p.apps.iter().map(|a| a.to_ascii_lowercase()).collect();
+        let mut seen: HashSet<_> = p.apps.iter().map(|a| a.to_lowercase()).collect();
         for r in p.policy.rules.iter().chain(&p.disabled) {
             for path in &r.apps {
-                if seen.insert(path.to_ascii_lowercase()) {
+                if seen.insert(path.to_lowercase()) {
                     p.apps.push(path.clone())
                 }
             }
         }
-        let allowed: HashSet<_> = p.policy.allowed_apps.iter().collect();
-        let mut flags: Vec<_> = p.apps.iter().map(|a| allowed.contains(a)).collect();
+        let allowed: HashSet<_> = p
+            .policy
+            .allowed_apps
+            .iter()
+            .map(|a| a.to_lowercase())
+            .collect();
+        let mut flags: Vec<_> = p
+            .apps
+            .iter()
+            .map(|a| allowed.contains(&a.to_lowercase()))
+            .collect();
         flags.resize(p.apps.len() + p.policy.rules.len(), true);
         flags.resize(flags.len() + p.disabled.len(), false);
         let mut rules = p.policy.rules.clone();
@@ -179,7 +200,8 @@ impl Model {
         self.rebuild()
     }
     pub fn from_backup(bytes: &[u8]) -> Result<Self, String> {
-        let doc: Document = serde_json::from_slice(bytes).map_err(|e| e.to_string())?;
+        let mut doc: Document = serde_json::from_slice(bytes).map_err(|e| e.to_string())?;
+        doc.normalize_zone_keys()?;
         doc.validate()?;
         let mut m = Self {
             original: doc.clone(),
@@ -213,7 +235,7 @@ impl Model {
         Ok(id)
     }
     pub fn revision(&self, db: Option<&Store>, id: Option<i64>) -> Result<Document, String> {
-        let doc = if let Some(id) = id {
+        let mut doc = if let Some(id) = id {
             match db.ok_or("Хранилище недоступно")?.read(id)? {
                 Snapshot::Legacy(flags) => Document {
                     flags,
@@ -226,6 +248,7 @@ impl Model {
         } else {
             self.original.clone()
         };
+        doc.normalize_zone_keys()?;
         doc.validate()?;
         Ok(doc)
     }
@@ -250,22 +273,29 @@ impl Model {
         let i = self.add_app(path)?;
         self.doc
             .app_zones
-            .entry(path.to_ascii_lowercase())
+            .entry(path.to_lowercase())
             .or_default()
             .insert(zone, action);
         self.rebuild();
         Ok(i)
     }
 
+    pub fn clear_app_zone(&mut self, path: &str, zone: rivet_policy::NetworkZone) {
+        let key = path.to_lowercase();
+        if let Some(zones) = self.doc.app_zones.get_mut(&key) {
+            zones.remove(&zone);
+            if zones.is_empty() {
+                self.doc.app_zones.remove(&key);
+            }
+            self.rebuild();
+        }
+    }
+
     pub fn set_app_access(&mut self, i: usize, allowed: bool) -> bool {
         let Some(path) = self.doc.apps.get(i) else {
             return false;
         };
-        let cleared = self
-            .doc
-            .app_zones
-            .remove(&path.to_ascii_lowercase())
-            .is_some();
+        let cleared = self.doc.app_zones.remove(&path.to_lowercase()).is_some();
         let changed = self.doc.flags[i] != allowed || cleared;
         self.doc.flags[i] = allowed;
         changed
@@ -279,7 +309,7 @@ impl Model {
             .doc
             .apps
             .iter()
-            .position(|a| a.eq_ignore_ascii_case(path))
+            .position(|a| rivet_policy::same_app(a, path))
         {
             return Ok(i);
         }
@@ -303,18 +333,14 @@ impl Model {
         index: Option<usize>,
         rule: Rule,
     ) -> Result<(Option<usize>, usize), String> {
-        let mut allowed_paths: HashSet<String> = self
-            .doc
-            .apps
-            .iter()
-            .map(|a| a.to_ascii_lowercase())
-            .collect();
+        let mut allowed_paths: HashSet<String> =
+            self.doc.apps.iter().map(|a| a.to_lowercase()).collect();
         for app in &rule.apps {
             if !app.contains(['*', '?']) {
                 if !valid_path(app) {
                     return Err(format!("Некорректный путь или имя приложения: {app}"));
                 }
-                allowed_paths.insert(app.to_ascii_lowercase());
+                allowed_paths.insert(app.to_lowercase());
             }
         }
         validate_rule(&rule, &allowed_paths)?;
@@ -344,7 +370,7 @@ impl Model {
         let [path] = rule.apps.as_slice() else {
             return Err("Нужно одно приложение".into());
         };
-        validate_rule(&rule, &HashSet::from([path.to_ascii_lowercase()]))?;
+        validate_rule(&rule, &HashSet::from([path.to_lowercase()]))?;
         let app = self.add_app(path)?;
         let index = self.doc.rules.len();
         self.doc.rules.push(rule);
@@ -355,12 +381,7 @@ impl Model {
     pub fn put_rule(&mut self, index: Option<usize>, rule: Rule) -> Result<usize, String> {
         validate_rule(
             &rule,
-            &self
-                .doc
-                .apps
-                .iter()
-                .map(|a| a.to_ascii_lowercase())
-                .collect(),
+            &self.doc.apps.iter().map(|a| a.to_lowercase()).collect(),
         )?;
         let i = if let Some(i) = index {
             *self.doc.rules.get_mut(i).ok_or("Правило не найдено")? = rule;
@@ -384,7 +405,7 @@ impl Model {
     }
 
     pub fn is_protected_app(path: &str) -> bool {
-        let lower = path.to_ascii_lowercase();
+        let lower = path.to_lowercase();
         let base = lower.rsplit('\\').next().unwrap_or(&lower);
         matches!(
             base,
@@ -404,7 +425,7 @@ impl Model {
             return Err("Системный процесс защищён от удаления".into());
         }
         self.doc.added.remove(&path);
-        self.doc.app_zones.remove(&path.to_ascii_lowercase());
+        self.doc.app_zones.remove(&path.to_lowercase());
         self.doc.apps.remove(index);
         self.doc.flags.remove(index);
         // Remove rules exclusively targeting the deleted app; unlink from multi-app rules.
@@ -412,7 +433,7 @@ impl Model {
         while r_idx < self.doc.rules.len() {
             let r = &mut self.doc.rules[r_idx];
             if !r.apps.is_empty() {
-                r.apps.retain(|a| !a.eq_ignore_ascii_case(&path));
+                r.apps.retain(|a| !rivet_policy::same_app(a, &path));
                 if r.apps.is_empty() {
                     self.doc.rules.remove(r_idx);
                     self.doc.flags.remove(self.doc.apps.len() + r_idx);
@@ -428,7 +449,7 @@ impl Model {
     pub fn missing_exe(p: &str) -> bool {
         let path = std::path::Path::new(p);
         p.as_bytes().get(1..3) == Some(b":\\")
-            && p.to_ascii_lowercase().ends_with(".exe")
+            && p.to_lowercase().ends_with(".exe")
             && !Self::is_protected_app(p)
             && std::path::Path::new(&p[..3]).is_dir()
             && matches!(path.try_exists(), Ok(false))

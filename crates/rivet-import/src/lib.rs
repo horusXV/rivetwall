@@ -225,20 +225,67 @@ fn xml_escape(s: &str) -> String {
     out
 }
 
-/// Exports a `Profile` back to compatible simplewall XML v6 (read-only round-trip format).
+#[derive(Default, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RuleScope {
+    zone: Option<rivet_policy::NetworkZone>,
+    interface_luid: Option<u64>,
+    service: Option<String>,
+    package: Option<String>,
+    expires_at: Option<u64>,
+    until_pid: Option<u32>,
+    is_system: bool,
+}
+
+impl From<&Rule> for RuleScope {
+    fn from(r: &Rule) -> Self {
+        Self {
+            zone: r.zone,
+            interface_luid: r.interface_luid,
+            service: r.service.clone(),
+            package: r.package.clone(),
+            expires_at: r.expires_at,
+            until_pid: r.until_pid,
+            is_system: r.is_system,
+        }
+    }
+}
+
+/// XML v6 with Rivetwall attributes for constraints that simplewall cannot represent.
 pub fn export_xml(profile: &Profile) -> String {
     let allowed: std::collections::HashSet<String> = profile
         .policy
         .allowed_apps
         .iter()
-        .map(|a| a.to_ascii_lowercase())
+        .map(|a| a.to_lowercase())
         .collect();
     let mut xml = String::from("<?xml version=\"1.0\" encoding=\"utf-8\"?>\n");
+    let policy = &profile.policy;
+    let mut extra = String::new();
+    if policy.network_profile != Default::default()
+        || !policy.block_inbound
+        || !policy.block_outbound
+        || policy.allow_loopback
+    {
+        let config = (
+            policy.network_profile,
+            policy.block_inbound,
+            policy.block_outbound,
+            policy.allow_loopback,
+        );
+        extra = format!(
+            r#" rivet_policy="{}""#,
+            xml_escape(&serde_json::to_string(&config).expect("policy flags"))
+        );
+    }
     xml.push_str(&format!(
-        "<root type=\"3\" version=\"{}\">\n",
+        "<root type=\"3\" version=\"{}\"{extra}>\n",
         profile.version.clamp(3, 6)
     ));
-    if !profile.apps.is_empty() {
+    if !profile.apps.is_empty()
+        || !policy.allowed_services.is_empty()
+        || !policy.allowed_packages.is_empty()
+    {
         xml.push_str("  <apps>\n");
         for path in &profile.apps {
             let stamp = profile
@@ -249,7 +296,7 @@ pub fn export_xml(profile: &Profile) -> String {
             let zones = profile
                 .policy
                 .app_zones
-                .get(&path.to_ascii_lowercase())
+                .get(&path.to_lowercase())
                 .map(|z| {
                     format!(
                         r#" rivet_zones="{}""#,
@@ -257,10 +304,20 @@ pub fn export_xml(profile: &Profile) -> String {
                     )
                 })
                 .unwrap_or_default();
-            let on = usize::from(allowed.contains(&path.to_ascii_lowercase()));
+            let on = usize::from(allowed.contains(&path.to_lowercase()));
             xml.push_str(&format!(
                 "    <item path=\"{}\" is_enabled=\"{on}\"{stamp}{zones} />\n",
                 xml_escape(path)
+            ));
+        }
+        for identity in policy
+            .allowed_services
+            .iter()
+            .chain(&policy.allowed_packages)
+        {
+            xml.push_str(&format!(
+                "    <item path=\"{}\" is_enabled=\"1\" />\n",
+                xml_escape(identity)
             ));
         }
         xml.push_str("  </apps>\n");
@@ -290,6 +347,11 @@ pub fn export_xml(profile: &Profile) -> String {
                 "    <item name=\"{}\" dir=\"{dir}\" protocol=\"{proto}\" version=\"{fam}\" is_block=\"{is_block}\" is_enabled=\"{enabled}\"",
                 xml_escape(&rule.name)
             ));
+            let scope = RuleScope::from(rule);
+            if scope != RuleScope::default() {
+                let json = serde_json::to_string(&scope).expect("rule scope");
+                xml.push_str(&format!(r#" rivet_scope="{}""#, xml_escape(&json)));
+            }
             if !rule.apps.is_empty() {
                 xml.push_str(&format!(" apps=\"{}\"", xml_escape(&rule.apps.join("|"))));
             }
@@ -366,7 +428,7 @@ fn expand_simplewall_env(s: &str) -> Result<String, String> {
     if !s.contains('%') {
         return Ok(s.to_owned());
     }
-    let lower = s.to_ascii_lowercase();
+    let lower = s.to_lowercase();
     let mappings: [(&str, Option<String>, &str); 7] = [
         (
             "%programfiles% (x86)",
@@ -494,6 +556,17 @@ fn rule(n: Node) -> Result<Rule, String> {
         Action::Allow
     };
     let comment = n.attribute("comment").unwrap_or_default().to_owned();
+    let scope: RuleScope = n
+        .attribute("rivet_scope")
+        .map(serde_json::from_str)
+        .transpose()
+        .map_err(|_| "Некорректные ограничения правила")?
+        .unwrap_or_default();
+    if scope.service.as_ref().is_some_and(|s| s.trim().is_empty())
+        || scope.package.as_ref().is_some_and(|s| s.trim().is_empty())
+    {
+        return Err("Пустой идентификатор службы или пакета".into());
+    }
     Ok(Rule {
         name,
         apps,
@@ -504,7 +577,13 @@ fn rule(n: Node) -> Result<Rule, String> {
         family,
         action,
         comment,
-        ..Rule::default_empty()
+        zone: scope.zone,
+        interface_luid: scope.interface_luid,
+        service: scope.service,
+        package: scope.package,
+        expires_at: scope.expires_at,
+        until_pid: scope.until_pid,
+        is_system: scope.is_system,
     })
 }
 
@@ -534,7 +613,7 @@ pub fn parse(bytes: &[u8]) -> Result<Profile, String> {
     if !root.has_tag_name("root") || root.attribute("type") != Some("3") {
         return Err("Нужен пользовательский профиль simplewall типа 3".into());
     }
-    check(root, &["type", "version", "timestamp"])?;
+    check(root, &["type", "version", "timestamp", "rivet_policy"])?;
     let version = required(root, "version")?
         .parse::<u8>()
         .map_err(|_| "Некорректная версия")?;
@@ -548,6 +627,14 @@ pub fn parse(bytes: &[u8]) -> Result<Profile, String> {
         disabled: vec![],
         policy: Policy::default(),
     };
+    if let Some(raw) = root.attribute("rivet_policy") {
+        (
+            p.policy.network_profile,
+            p.policy.block_inbound,
+            p.policy.block_outbound,
+            p.policy.allow_loopback,
+        ) = serde_json::from_str(raw).map_err(|_| "Некорректный режим сети")?;
+    }
     let mut sections = std::collections::HashSet::new();
     let mut paths = std::collections::HashSet::new();
     for group in root.children().filter(Node::is_element) {
@@ -582,14 +669,14 @@ pub fn parse(bytes: &[u8]) -> Result<Profile, String> {
                         if zones.is_empty() {
                             return Err("Пустой набор зон".into());
                         }
-                        p.policy.app_zones.insert(path.to_ascii_lowercase(), zones);
+                        p.policy.app_zones.insert(path.to_lowercase(), zones);
                         EntryKind::App(path)
                     } else {
                         classify_entry(required(item, "path")?)?
                     };
                     match entry {
                         EntryKind::App(path) => {
-                            if !paths.insert(path.to_ascii_lowercase()) {
+                            if !paths.insert(path.to_lowercase()) {
                                 return Err(format!("Повтор приложения {path}"));
                             }
                             if enabled {
@@ -622,6 +709,7 @@ pub fn parse(bytes: &[u8]) -> Result<Profile, String> {
                             "apps",
                             "rule",
                             "rule_local",
+                            "rivet_scope",
                             "dir",
                             "protocol",
                             "version",

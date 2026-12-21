@@ -50,7 +50,7 @@ pub fn analyze_document(doc: &Document, now_unix: Option<u64>) -> Vec<Diagnostic
             });
         }
 
-        let mut apps_norm: Vec<String> = rule.apps.iter().map(|a| a.to_ascii_lowercase()).collect();
+        let mut apps_norm: Vec<String> = rule.apps.iter().map(|a| a.to_lowercase()).collect();
         apps_norm.sort();
         let mut remote_norm: Vec<String> = rule.remote.iter().map(|e| e.input()).collect();
         remote_norm.sort();
@@ -222,13 +222,13 @@ pub fn diff_documents(base: &Document, current: &Document) -> DocumentDiff {
         .apps
         .iter()
         .enumerate()
-        .map(|(i, a)| (a.to_ascii_lowercase(), base.flags[i]))
+        .map(|(i, a)| (a.to_lowercase(), base.flags[i]))
         .collect();
     let cur_apps: HashMap<String, bool> = current
         .apps
         .iter()
         .enumerate()
-        .map(|(i, a)| (a.to_ascii_lowercase(), current.flags[i]))
+        .map(|(i, a)| (a.to_lowercase(), current.flags[i]))
         .collect();
 
     let mut diff = DocumentDiff::default();

@@ -120,7 +120,7 @@ impl System {
         if missing {
             return icon(I::Ban, red).into_any_element();
         }
-        if show_icons && let Some(Some(image)) = self.icons.get(&path.to_ascii_lowercase()) {
+        if show_icons && let Some(Some(image)) = self.icons.get(&path.to_lowercase()) {
             return img(image.clone())
                 .size(px(size))
                 .flex_shrink_0()
@@ -160,7 +160,7 @@ impl Desktop {
             if !std::path::Path::new(p).is_absolute() {
                 continue;
             }
-            let key = p.to_ascii_lowercase();
+            let key = p.to_lowercase();
             if self.system.icons.contains_key(&key) || !self.system.icon_pending.insert(key.clone())
             {
                 continue;
@@ -267,7 +267,7 @@ impl Desktop {
                             missing.insert(path.clone());
                             continue;
                         }
-                        let key = path.to_ascii_lowercase();
+                        let key = path.to_lowercase();
                         if !cached.contains(&key) {
                             profile_icons.push((key, rivet_windows::icons::extract(path)));
                         }
@@ -286,7 +286,7 @@ impl Desktop {
                         if let Some(raw) = p.icon.take() {
                             this.system
                                 .icons
-                                .insert(p.identity.to_ascii_lowercase(), to_image(Some(raw)));
+                                .insert(p.identity.to_lowercase(), to_image(Some(raw)));
                         }
                     }
                 }
@@ -975,13 +975,13 @@ impl Desktop {
                         .as_deref()
                         .map(basename)
                         .unwrap_or("система")
-                        .to_ascii_lowercase();
+                        .to_lowercase();
                     let nb = rb
                         .path
                         .as_deref()
                         .map(basename)
                         .unwrap_or("система")
-                        .to_ascii_lowercase();
+                        .to_lowercase();
                     na.cmp(&nb).then_with(|| ra.pid.cmp(&rb.pid))
                 }
                 ConnSort::Pid => ra.pid.cmp(&rb.pid),

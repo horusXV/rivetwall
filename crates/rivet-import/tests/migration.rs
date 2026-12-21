@@ -112,3 +112,36 @@ fn real_simplewall_env_services_uwp_local_ports_and_system_rules_import_and_roun
     assert_eq!(reparsed.policy.rules.len(), profile.policy.rules.len());
     assert_eq!(reparsed.disabled.len(), profile.disabled.len());
 }
+
+#[test]
+fn export_preserves_rule_constraints_and_network_policy() {
+    use rivet_policy::{NetworkProfile, NetworkZone};
+    let mut profile = parse(include_bytes!("../../../fixtures/desktop.xml")).unwrap();
+    let p = &mut profile.policy;
+    p.network_profile = NetworkProfile::VpnOnly;
+    p.block_inbound = false;
+    p.allow_loopback = true;
+    p.allowed_services.push("Dnscache".into());
+    p.allowed_packages.push("S-1-15-2-123".into());
+    let r = &mut p.rules[0];
+    r.zone = Some(NetworkZone::Lan);
+    r.expires_at = Some(2050000000);
+    r.interface_luid = Some(123);
+    r.service = Some("Dnscache".into());
+    profile.disabled[0].zone = Some(NetworkZone::LinkLocal);
+    let xml = export_xml(&profile);
+    let restored = parse(xml.as_bytes()).unwrap();
+    assert_eq!(restored.policy.rules, profile.policy.rules);
+    assert_eq!(restored.disabled, profile.disabled);
+    assert_eq!(restored.policy.network_profile, NetworkProfile::VpnOnly);
+    assert!(!restored.policy.block_inbound && restored.policy.allow_loopback);
+    assert_eq!(
+        restored.policy.allowed_services,
+        profile.policy.allowed_services
+    );
+    assert_eq!(
+        restored.policy.allowed_packages,
+        profile.policy.allowed_packages
+    );
+    assert!(parse(xml.replace("Lan", "UnknownZone").as_bytes()).is_err());
+}

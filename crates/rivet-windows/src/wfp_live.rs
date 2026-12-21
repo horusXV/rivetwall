@@ -27,6 +27,37 @@ fn system_app_id_bytes() -> Vec<u8> {
         .collect()
 }
 
+// FwpmGetAppIdFromFileName0 can leave non-ASCII letters in their on-disk
+// case. ALE matches the NT-lowercased UTF-16 byte string, including the NUL.
+fn file_app_id(app: &str) -> Result<WfpAllocation<FWP_BYTE_BLOB>, String> {
+    let wide = HSTRING::from(app);
+    let mut raw = ptr::null_mut();
+    let code = unsafe { FwpmGetAppIdFromFileName0(PCWSTR(wide.as_ptr()), &mut raw) };
+    if code != 0 || raw.is_null() {
+        return Err(format_wfp_error("FwpmGetAppIdFromFileName0", code));
+    }
+    let owned = WfpAllocation(raw);
+    // The allocation is owned by us until FwpmFreeMemory0; avoid assuming alignment.
+    let blob = unsafe { &mut *owned.0 };
+    if blob.data.is_null() || blob.size < 4 || !blob.size.is_multiple_of(2) {
+        return Err("Некорректный идентификатор приложения WFP".into());
+    }
+    let bytes = unsafe { std::slice::from_raw_parts_mut(blob.data, blob.size as usize) };
+    normalize_app_id(bytes)?;
+    Ok(owned)
+}
+fn normalize_app_id(bytes: &mut [u8]) -> Result<(), String> {
+    if bytes.len() < 4 || !bytes.len().is_multiple_of(2) || !bytes.ends_with(&[0, 0]) {
+        return Err("Некорректная строка пути WFP".into());
+    }
+    for pair in bytes.as_chunks_mut::<2>().0 {
+        let ch = u16::from_le_bytes([pair[0], pair[1]]);
+        let lower = unsafe { windows::Wdk::System::SystemServices::RtlDowncaseUnicodeChar(ch) };
+        pair.copy_from_slice(&lower.to_le_bytes());
+    }
+    Ok(())
+}
+
 fn validate_app(app: &str) -> Result<(), String> {
     if is_kernel_system(app) {
         return Ok(());
@@ -507,14 +538,9 @@ impl WfpBackend for LiveWfpBackend {
                     },
                 });
             } else {
-                let wide = HSTRING::from(app.as_str());
-                let mut blob_ptr: *mut FWP_BYTE_BLOB = ptr::null_mut();
-                let code =
-                    unsafe { FwpmGetAppIdFromFileName0(PCWSTR(wide.as_ptr()), &mut blob_ptr) };
-                if code != 0 || blob_ptr.is_null() {
-                    return Err(format_wfp_error("FwpmGetAppIdFromFileName0", code));
-                }
-                _app_blob = Some(WfpAllocation(blob_ptr));
+                let app_id = file_app_id(app)?;
+                let blob_ptr = app_id.0;
+                _app_blob = Some(app_id);
                 conds.push(FWPM_FILTER_CONDITION0 {
                     fieldKey: FWPM_CONDITION_ALE_APP_ID,
                     matchType: FWP_MATCH_EQUAL,
@@ -917,6 +943,66 @@ fn temporary_filters(path: &str) -> Result<Vec<CompiledFilter>, String> {
 mod tests {
     use super::*;
 
+    #[test]
+    fn nt_path_case_preserves_utf16_and_terminator() {
+        let path = r"\device\harddiskvolume1\Users\Пользователь\Яндекс Музыка.exe";
+        let encode = |s: &str| {
+            s.encode_utf16()
+                .chain([0])
+                .flat_map(u16::to_le_bytes)
+                .collect::<Vec<_>>()
+        };
+        let mut bytes = encode(path);
+        normalize_app_id(&mut bytes).unwrap();
+        assert_eq!(bytes, encode(&path.to_lowercase()));
+        assert!(normalize_app_id(&mut [0xff, 0xff]).is_err());
+    }
+    #[test]
+    fn native_app_id_with_cyrillic_matches_ale_casing() {
+        let dir = std::env::temp_dir().join(format!("Rivetwall-Яндекс-{}", std::process::id()));
+        std::fs::create_dir(&dir).unwrap();
+        let path = dir.join("Яндекс Музыка.exe");
+        std::fs::write(&path, b"test").unwrap();
+        let id = file_app_id(path.to_str().unwrap()).unwrap();
+        let blob = unsafe { &*id.0 };
+        let bytes = unsafe { std::slice::from_raw_parts(blob.data, blob.size as usize) };
+        let name = String::from_utf16(
+            &bytes
+                .as_chunks::<2>()
+                .0
+                .iter()
+                .map(|p| u16::from_le_bytes([p[0], p[1]]))
+                .collect::<Vec<_>>(),
+        )
+        .unwrap();
+        std::fs::remove_file(path).unwrap();
+        std::fs::remove_dir(dir).unwrap();
+        assert!(name.ends_with("\\яндекс музыка.exe\0"));
+        assert!(name.contains("яндекс-"));
+    }
+    #[test]
+    #[ignore = "Set RIVET_APP_PATH to a real executable and RIVET_EVENT_PATH to the path reported by ALE"]
+    fn native_app_id_matches_event_path() {
+        let disk = std::env::var("RIVET_APP_PATH").unwrap();
+        let event = std::env::var("RIVET_EVENT_PATH").unwrap();
+        let id = file_app_id(&disk).unwrap();
+        let blob = unsafe { &*id.0 };
+        let bytes = unsafe { std::slice::from_raw_parts(blob.data, blob.size as usize) };
+        let name = String::from_utf16(
+            &bytes
+                .as_chunks::<2>()
+                .0
+                .iter()
+                .map(|p| u16::from_le_bytes(*p))
+                .collect::<Vec<_>>(),
+        )
+        .unwrap();
+        assert!(
+            name.trim_end_matches('\0')
+                .ends_with(event.get(2..).unwrap())
+        );
+        assert!(rivet_policy::same_app(&event, &disk));
+    }
     #[test]
     fn enumeration_selects_both_actions() {
         let backend = LiveWfpBackend {

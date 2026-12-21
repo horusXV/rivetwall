@@ -272,7 +272,7 @@ fn short_summary(prev: Option<&rivet_core::Document>, cur: &rivet_core::Document
         }
     }
     for path in &cur.apps {
-        let key = path.to_ascii_lowercase();
+        let key = path.to_lowercase();
         if prev.app_zones.get(&key) != cur.app_zones.get(&key) {
             items.push(format!("зоны {}", basename(path)));
         }
@@ -330,7 +330,7 @@ fn changes(now: &rivet_core::Document, target: &rivet_core::Document) -> Vec<Str
     let before = entries(now);
     let after = entries(target);
     for (path, on) in &after {
-        let key = path.to_ascii_lowercase();
+        let key = path.to_lowercase();
         if now.app_zones.get(&key) != target.app_zones.get(&key) {
             lines.push(format!("Изменить зоны · {path}"));
         }

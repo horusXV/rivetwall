@@ -239,11 +239,15 @@ pub fn wildcard_match(pattern: &str, text: &str) -> bool {
     pi == p.len()
 }
 
+pub fn same_app(a: &str, b: &str) -> bool {
+    a.eq_ignore_ascii_case(b) || (!a.is_ascii() && a.to_lowercase() == b.to_lowercase())
+}
+
 pub fn app_matches(pattern: &str, app: &str) -> bool {
     if pattern.contains(['*', '?']) {
         wildcard_match(pattern, app)
     } else {
-        pattern.eq_ignore_ascii_case(app)
+        same_app(pattern, app)
     }
 }
 
@@ -276,11 +280,8 @@ impl Policy {
     pub fn allowed_app_count(&self) -> usize {
         let mut count = self.allowed_apps.len();
         if !self.app_zones.is_empty() {
-            let full: std::collections::HashSet<_> = self
-                .allowed_apps
-                .iter()
-                .map(|a| a.to_ascii_lowercase())
-                .collect();
+            let full: std::collections::HashSet<_> =
+                self.allowed_apps.iter().map(|a| a.to_lowercase()).collect();
             count += self
                 .app_zones
                 .iter()
@@ -344,8 +345,15 @@ impl Policy {
             }
         });
 
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .ok()
+            .map(|t| t.as_secs());
         let mut resolved_rules = Vec::with_capacity(self.rules.len());
         for rule in &self.rules {
+            if rule.is_expired(now) {
+                continue;
+            }
             if rule.apps.is_empty() {
                 resolved_rules.push(rule.clone());
                 continue;
@@ -427,7 +435,7 @@ impl Policy {
         }
         if let Some(&action) = self
             .app_zones
-            .get(&f.app.to_ascii_lowercase())
+            .get(&f.app.to_lowercase())
             .and_then(|zones| zones.get(&zone))
         {
             let name = "Доступ приложения по зоне";
@@ -546,6 +554,8 @@ mod tests {
         };
         assert_eq!(policy.explain_at(&flow, Some(500)).action, Action::Allow);
         assert_eq!(policy.explain_at(&flow, Some(1_000)).action, Action::Block);
+        let (live, _) = policy.prepare_for_live(|_| vec![], |_| true);
+        assert!(live.rules.is_empty());
     }
 
     #[test]

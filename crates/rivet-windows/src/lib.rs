@@ -12,6 +12,7 @@ use windows::{
     core::{HSTRING, PCWSTR, PWSTR, Result as WinResult},
 };
 pub mod desktop;
+mod http;
 pub mod icons;
 pub mod identity;
 pub mod ipcheck;
@@ -22,6 +23,7 @@ pub mod sid;
 pub mod sound;
 pub mod tcp;
 pub mod tray;
+pub mod updates;
 pub mod watcher;
 pub mod wfp_events;
 pub mod wfp_live;

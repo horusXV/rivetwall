@@ -177,7 +177,7 @@ impl Desktop {
     pub(super) fn timer_for(&self, path: &str) -> Option<&Grant> {
         self.timers
             .iter()
-            .find(|(k, g)| k.eq_ignore_ascii_case(path) && g.active())
+            .find(|(k, g)| rivet_policy::same_app(k, path) && g.active())
             .map(|(_, g)| g)
     }
 
@@ -192,7 +192,8 @@ impl Desktop {
                 self.notice = e;
             }
         } else {
-            self.timers.retain(|key, _| !key.eq_ignore_ascii_case(path));
+            self.timers
+                .retain(|key, _| !rivet_policy::same_app(key, path));
             self.notice = format!("Таймер отменён · {}", basename(path));
         }
         cx.notify();
@@ -210,7 +211,7 @@ impl Desktop {
             .policy
             .allowed_apps
             .iter()
-            .any(|a| a.eq_ignore_ascii_case(path))
+            .any(|a| rivet_policy::same_app(a, path))
         {
             return Err("Общий доступ уже разрешён".into());
         }

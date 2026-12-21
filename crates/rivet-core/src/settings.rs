@@ -74,6 +74,7 @@ impl Default for TableColumns {
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(default)]
 pub struct AppSettings {
+    pub check_updates_on_start: bool,
     pub dark_theme: bool,
     pub system_theme: bool,
     pub system_accent: bool,
@@ -116,6 +117,7 @@ pub struct AppSettings {
 impl Default for AppSettings {
     fn default() -> Self {
         Self {
+            check_updates_on_start: false,
             dark_theme: true,
             system_theme: false,
             system_accent: false,
@@ -193,6 +195,8 @@ mod tests {
         assert!(settings.show_section_hints);
         assert!(settings.show_sidebar_counts);
         assert!(settings.show_tray_icon);
+        assert!(!settings.check_updates_on_start);
+        settings.check_updates_on_start = true;
         assert!(settings.confirm_protection_toggle);
         assert!(settings.notify_exclude_system);
         assert_eq!(settings.log_dedup_secs, 3);

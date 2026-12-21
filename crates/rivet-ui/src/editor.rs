@@ -14,6 +14,7 @@ pub(super) struct Editor {
     local: Entity<InputState>,
     comment: Entity<InputState>,
     timer_mins: Option<u64>,
+    timer_changed: bool,
     app_picker_open: bool,
     deleting: bool,
     error: String,
@@ -179,6 +180,7 @@ impl Desktop {
                     .default_value(draft.comment.clone())
             }),
             timer_mins,
+            timer_changed:false,
             app_picker_open: false,
             draft,
             deleting: false,
@@ -219,13 +221,15 @@ impl Desktop {
                 rivet_core::parse_remote(&remote_raw)?
             };
             r.comment = form.comment.read(cx).value().trim().to_owned();
-            r.expires_at = form.timer_mins.map(|m| now_unix().saturating_add(m * 60));
+            if form.timer_changed {
+                r.expires_at = form.timer_mins.map(|m| now_unix().saturating_add(m * 60));
+            }
             let (first_app, i) = self.model.put_rule_auto_apps(form.index, r)?;
             if let Some(app) = first_app {
                 self.current = app;
             }
             self.selected_rule = Some(i + self.model.doc.apps.len());
-            self.notice = "Правило сохранено".into();
+            self.notice = "Правило в черновике · сохраните изменения".into();
         }
         self.query
             .update(cx, |query, cx| query.set_value("", window, cx));
@@ -421,8 +425,7 @@ impl Desktop {
             let picker_panel = f.app_picker_open.then(|| {
                 let mut apps: Vec<String> = self.model.doc.apps.clone();
                 apps.sort_by_key(|a| basename(a).to_lowercase());
-                let cur_lower: Vec<String> =
-                    cur_parts.iter().map(|s| s.to_ascii_lowercase()).collect();
+                let cur_lower: Vec<String> = cur_parts.iter().map(|s| s.to_lowercase()).collect();
 
                 let mut list = div()
                     .id("editor-app-picker-scroll")
@@ -463,7 +466,7 @@ impl Desktop {
                     );
 
                 for (idx, path) in apps.into_iter().enumerate() {
-                    let picked = cur_lower.iter().any(|c| c == &path.to_ascii_lowercase());
+                    let picked = cur_lower.iter().any(|c| c == &path.to_lowercase());
                     let chosen = path.clone();
                     let dir_hint = std::path::Path::new(&path)
                         .parent()
@@ -723,15 +726,17 @@ impl Desktop {
                 ("z-any", "Любая", None),
                 ("z-wan", "WAN", Some(NetworkZone::Wan)),
                 ("z-lan", "LAN", Some(NetworkZone::Lan)),
-                ("z-lo", "Local", Some(NetworkZone::Loopback)),
+                ("z-lo", "localhost", Some(NetworkZone::Loopback)),
+                ("z-link", "Link-Local", Some(NetworkZone::LinkLocal)),
                 ("z-vpn", "VPN", Some(NetworkZone::Cgnat)),
             ] {
-                zone_seg = zone_seg.child(seg_item(id, label, r.zone == value, p).on_click(
-                    cx.listener(move |this, _, _, cx| {
-                        this.editor.as_mut().unwrap().draft.zone = value;
-                        cx.notify()
-                    }),
-                ));
+                zone_seg =
+                    zone_seg.child(seg_item(id, label, r.zone == value, p).px_1p5().on_click(
+                        cx.listener(move |this, _, _, cx| {
+                            this.editor.as_mut().unwrap().draft.zone = value;
+                            cx.notify()
+                        }),
+                    ));
             }
 
             let mut timer_seg = seg_box(p);
@@ -743,7 +748,9 @@ impl Desktop {
             ] {
                 timer_seg = timer_seg.child(seg_item(id, label, f.timer_mins == mins, p).on_click(
                     cx.listener(move |this, _, _, cx| {
-                        this.editor.as_mut().unwrap().timer_mins = mins;
+                        let editor = this.editor.as_mut().unwrap();
+                        editor.timer_mins = mins;
+                        editor.timer_changed = true;
                         cx.notify()
                     }),
                 ));
@@ -866,7 +873,17 @@ impl Desktop {
                         .justify_between()
                         .gap_3()
                         .child(labeled("Сетевой интерфейс", p).child(iface_ctrl))
-                        .child(labeled("Срок действия", p).child(timer_seg)),
+                        .child(
+                            labeled(
+                                if !f.timer_changed && r.expires_at.is_some() {
+                                    "Срок действия · без изменений"
+                                } else {
+                                    "Срок действия"
+                                },
+                                p,
+                            )
+                            .child(timer_seg),
+                        ),
                 );
 
             body = body.child(target_card).child(network_grid).child(

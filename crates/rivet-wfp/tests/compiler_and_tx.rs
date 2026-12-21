@@ -306,3 +306,57 @@ fn explicit_endpoint_beats_zone_but_zone_beats_global_loopback() {
         assert_eq!(plan.evaluate(&flow).unwrap().action, expected);
     }
 }
+
+#[test]
+fn actual_wfp_ranges_intersect_zone_and_address_even_without_simulator_checks() {
+    use rivet_policy::NetworkZone::*;
+    for (cidr, zone, inside, outside) in [
+        ("192.168.0.0/15", Lan, "192.168.1.1", "192.169.1.1"),
+        ("192.168.0.0/15", Wan, "192.169.1.1", "192.168.1.1"),
+        ("fe00::/8", LinkLocal, "fe80::1", "fe00::1"),
+    ] {
+        let mut policy = Policy::default();
+        policy.rules.push(Rule {
+            name: "bounded".into(),
+            action: Action::Allow,
+            remote: vec![cidr.parse().unwrap()],
+            zone: Some(zone),
+            ..Rule::default_empty()
+        });
+        let plan = compile(&policy);
+        let ranges: Vec<_> = plan
+            .filters
+            .iter()
+            .filter(|f| f.action == Action::Allow)
+            .map(|f| f.remote_range.unwrap())
+            .collect();
+        assert!(ranges.iter().any(|r| r.contains(inside.parse().unwrap())));
+        assert!(!ranges.iter().any(|r| r.contains(outside.parse().unwrap())));
+    }
+}
+
+#[test]
+fn incompatible_local_address_family_cannot_become_wildcard() {
+    for local in ["127.0.0.1:53", "[::1]:53"] {
+        let mut policy = Policy::default();
+        policy.rules.push(Rule {
+            name: "local DNS".into(),
+            action: Action::Allow,
+            local: vec![local.parse().unwrap()],
+            ..Rule::default_empty()
+        });
+        let plan = compile(&policy);
+        let allowed: Vec<_> = plan
+            .filters
+            .iter()
+            .filter(|f| f.action == Action::Allow)
+            .collect();
+        assert_eq!(allowed.len(), 1);
+        assert!(
+            allowed[0]
+                .local_range
+                .unwrap()
+                .contains(local.parse::<SocketAddr>().unwrap().ip())
+        );
+    }
+}

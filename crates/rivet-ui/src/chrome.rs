@@ -382,6 +382,9 @@ impl Desktop {
                             }))
                             .child("Настройки"),
                     )
+                    .when(self.updater.available(), |el| {
+                        el.child(count_pill("Обновление", p.accent, p.accent_soft))
+                    })
                     .on_click(cx.listener(|this, _, w, cx| {
                         this.clear_search(w, cx);
                         this.switch(Tab::Settings);

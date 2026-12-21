@@ -309,6 +309,20 @@ fn scoped_alert_rule(e: &Event, port_only: bool) -> Option<Rule> {
     Some(rule)
 }
 
+fn same_alert_rule(existing: &Rule, candidate: &Rule) -> bool {
+    if existing.apps.len() != 1
+        || candidate.apps.len() != 1
+        || !rivet_policy::same_app(&existing.apps[0], &candidate.apps[0])
+    {
+        return false;
+    }
+    let mut normalized = candidate.clone();
+    normalized.apps.clone_from(&existing.apps);
+    normalized.name.clone_from(&existing.name);
+    normalized.comment.clone_from(&existing.comment);
+    &normalized == existing
+}
+
 fn empty_message(
     filtered: bool,
     logging: bool,
@@ -351,7 +365,7 @@ fn empty_message(
 pub(super) fn zone_denied(policy: &rivet_policy::Policy, e: &Event) -> bool {
     e.app
         .as_deref()
-        .and_then(|a| policy.app_zones.get(&a.to_ascii_lowercase()))
+        .and_then(|a| policy.app_zones.get(&a.to_lowercase()))
         .and_then(|zones| zones.get(&rivet_policy::NetworkZone::classify(e.remote.ip())))
         == Some(&Action::Block)
 }
@@ -360,7 +374,7 @@ pub(super) fn alert_zone_key(app: Option<&str>, ip: std::net::IpAddr) -> String 
     let base = app
         .filter(|s| !s.is_empty())
         .unwrap_or("system-unresolved")
-        .to_ascii_lowercase();
+        .to_lowercase();
     let z = match rivet_policy::zone::NetworkZone::classify(ip) {
         rivet_policy::zone::NetworkZone::Loopback => "lo",
         rivet_policy::zone::NetworkZone::Lan => "lan",
@@ -400,7 +414,7 @@ impl Desktop {
             cx.notify();
             return;
         }
-        let base = path.to_ascii_lowercase();
+        let base = path.to_lowercase();
         let until = std::time::Instant::now()
             + std::time::Duration::from_secs(self.settings.notify_mute_secs.clamp(5, 300));
         for z in ["lo", "lan", "link", "vpn", "wan"] {
@@ -409,7 +423,7 @@ impl Desktop {
         self.alerts.retain(|e| {
             !e.app
                 .as_deref()
-                .is_some_and(|a| a.eq_ignore_ascii_case(path))
+                .is_some_and(|a| rivet_policy::same_app(a, path))
         });
         self.sync_notify_window(cx);
         cx.notify();
@@ -459,7 +473,13 @@ impl Desktop {
         let Some(rule) = scoped_alert_rule(e, port_only) else {
             return;
         };
-        let result = if let Some(i) = self.model.doc.rules.iter().position(|r| r == &rule) {
+        let result = if let Some(i) = self
+            .model
+            .doc
+            .rules
+            .iter()
+            .position(|r| same_alert_rule(r, &rule))
+        {
             self.model.doc.flags[self.model.doc.apps.len() + i] = true;
             self.model.rebuild();
             Ok(())
@@ -470,7 +490,7 @@ impl Desktop {
             Ok(()) => {
                 self.alerts.retain(|other| {
                     !(other.app.as_deref().is_some_and(|a| {
-                        a.eq_ignore_ascii_case(allow_target(e).unwrap_or_default())
+                        rivet_policy::same_app(a, allow_target(e).unwrap_or_default())
                     }) && other.protocol == e.protocol
                         && other.direction == e.direction
                         && other.remote.port() == e.remote.port()
@@ -492,7 +512,7 @@ impl Desktop {
         self.alerts.retain(|e| {
             !e.app
                 .as_deref()
-                .is_some_and(|a| a.eq_ignore_ascii_case(path))
+                .is_some_and(|a| rivet_policy::same_app(a, path))
         });
         self.change_timer(path, Some(minutes), cx);
         self.sync_notify_window(cx);
@@ -2156,6 +2176,32 @@ mod tests {
             source_label: "Rivetwall · DNS".into(),
             unknown_filter: false,
         }
+    }
+    #[test]
+    fn cyrillic_notifications_group_by_path_and_zone() {
+        let disk = r"C:\YandexMusic\Яндекс Музыка.exe";
+        let ip = "127.0.0.1".parse().unwrap();
+        let key = alert_zone_key(Some(disk), ip);
+        assert_eq!(key, alert_zone_key(Some(&disk.to_lowercase()), ip));
+        assert_ne!(
+            key,
+            alert_zone_key(Some(disk), "203.0.113.1".parse().unwrap())
+        );
+    }
+    #[test]
+    fn duplicate_endpoint_ignores_path_case_and_title_but_keeps_scope() {
+        let event = sample_event();
+        let rule = scoped_alert_rule(&event, false).unwrap();
+        let mut existing = rule.clone();
+        existing.apps[0].make_ascii_uppercase();
+        existing.name = "DNS".into();
+        assert!(same_alert_rule(&existing, &rule));
+        assert!(!same_alert_rule(
+            &existing,
+            &scoped_alert_rule(&event, true).unwrap()
+        ));
+        existing.direction = Direction::Out;
+        assert!(!same_alert_rule(&existing, &rule));
     }
     #[test]
     fn notification_scopes_keep_the_target_and_protocol() {

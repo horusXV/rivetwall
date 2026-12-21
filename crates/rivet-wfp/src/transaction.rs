@@ -105,7 +105,41 @@ fn reconcile(
     force: bool,
 ) -> Result<ApplyReport, TxError> {
     let current = backend.list_filters().map_err(TxError::BeginFailed)?;
-    let mut delta = diff(&current, desired);
+    reconcile_snapshot(backend, desired, force, &current)
+}
+
+/// Only upgrade installed app identities whose full descriptor still matches.
+/// Other filters and unpublished changes must be left alone.
+pub fn upgrade_unicode_ids(
+    backend: &mut impl WfpBackend,
+    desired: &FilterPlan,
+) -> Result<usize, TxError> {
+    let current = backend.list_filters().map_err(TxError::BeginFailed)?;
+    let mut installed: BTreeMap<_, _> = current.iter().map(|f| (f.key, f.clone())).collect();
+    let mut count = 0;
+    for filter in &desired.filters {
+        if let Some(old) = crate::compiler::previous_app_key(filter)
+            && installed.remove(&old).is_some()
+        {
+            installed.insert(filter.key, filter.clone());
+            count += 1;
+        }
+    }
+    if count != 0 {
+        let mut target = desired.clone();
+        target.filters = installed.into_values().collect();
+        reconcile_snapshot(backend, &target, false, &current)?;
+    }
+    Ok(count)
+}
+
+fn reconcile_snapshot(
+    backend: &mut impl WfpBackend,
+    desired: &FilterPlan,
+    force: bool,
+    current: &[CompiledFilter],
+) -> Result<ApplyReport, TxError> {
+    let mut delta = diff(current, desired);
     if force {
         delta.to_add = desired.filters.clone();
         delta.to_remove = current.iter().map(|f| f.key).collect();
@@ -263,4 +297,37 @@ impl WfpBackend for MockWfpBackend {
             self.tx_aborted += 1;
         }
     }
+}
+
+#[test]
+fn upgrade_only_installed_unicode_ids_and_rollback_on_failure() {
+    let mut backend = MockWfpBackend::default();
+    let desired = crate::compile(&rivet_policy::Policy {
+        allowed_apps: vec![r"C:\Яндекс Музыка.exe".into(), r"C:\draft.exe".into()],
+        ..Default::default()
+    });
+    let mut old = desired.clone();
+    old.filters
+        .retain(|f| f.app.as_deref() != Some(r"C:\draft.exe"));
+    for f in &mut old.filters {
+        if let Some(key) = crate::compiler::previous_app_key(f) {
+            f.key = key
+        }
+    }
+    apply_plan(&mut backend, &old).unwrap();
+    let before = backend.list_filters().unwrap();
+    backend.fault = FaultInjection::FailCommit;
+    assert!(upgrade_unicode_ids(&mut backend, &desired).is_err());
+    assert_eq!(before, backend.list_filters().unwrap());
+    backend.fault = FaultInjection::None;
+    assert_eq!(upgrade_unicode_ids(&mut backend, &desired).unwrap(), 4);
+    assert_eq!(upgrade_unicode_ids(&mut backend, &desired).unwrap(), 0);
+    assert_eq!(backend.active_count(), before.len());
+    assert!(
+        backend
+            .list_filters()
+            .unwrap()
+            .iter()
+            .all(|f| desired.filters.contains(f) && f.app.as_deref() != Some(r"C:\draft.exe"))
+    );
 }

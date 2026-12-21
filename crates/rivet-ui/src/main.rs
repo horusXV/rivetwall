@@ -12,6 +12,7 @@ mod runtime;
 mod settings_view;
 mod table;
 mod theme;
+mod updates;
 mod versions;
 
 use gpui::{
@@ -125,6 +126,7 @@ struct Desktop {
     settings: rivet_core::AppSettings,
     system: inventory::System,
     tray: Option<rivet_windows::tray::TrayIcon>,
+    updater: updates::State,
     autostart: bool,
     exit_confirmed: bool,
     filtering: bool,
@@ -1181,7 +1183,7 @@ impl Render for Desktop {
             Tab::Connections => self.tcp_view(&q, cx).into_any_element(),
             Tab::Windows => self.windows_view(&q, cx).into_any_element(),
             Tab::Apps | Tab::Rules => self
-                .table(&q, window.viewport_size().width < px(1250.), cx)
+                .table(&q, window.viewport_size().width, cx)
                 .into_any_element(),
             Tab::Log => self.log_view(&q, cx).into_any_element(),
             Tab::Packets => self.packet_log_view(&q, cx).into_any_element(),
@@ -1468,11 +1470,25 @@ fn main() -> Result<(), String> {
                     let filtering = matches!(mode, Ok(Some(_)));
                     let persistent = matches!(mode, Ok(Some(true)));
                     let status_known = mode.is_ok();
-                    let notice = if let Err(e) = mode {
+                    let mut notice = if let Err(e) = mode {
                         if e.contains("0x00000005") { notice } else { e }
                     } else {
                         notice
                     };
+                    let mut applied=None;
+                    if filtering && local_profile {
+                        let plan=runtime::compile_live(&model.policy,settings.ipcheck_enabled);
+                        if !skip_uac && rivet_windows::desktop::elevated()
+                            && plan.filters.iter().any(|f|f.app.as_ref().is_some_and(|a|!a.is_ascii())){
+                            match rivet_windows::wfp_live::LiveWfpBackend::open().and_then(|mut b|
+                                rivet_wfp::transaction::upgrade_unicode_ids(&mut b,&plan).map_err(|e|e.to_string())) {
+                                Ok(0)=>{},
+                                Ok(n)=>notice=format!("Обновлены фильтры для путей Unicode: {n}"),
+                                Err(e)=>notice=format!("Не удалось обновить фильтры · {e}"),
+                            }
+                        }
+                        if rivet_windows::wfp_live::LiveWfpBackend::matches_plan(&plan){applied=Some(model.policy.clone());}
+                    }
                     let event_sub = None;
                     let tray = if settings.show_tray_icon {
                         raw_window_handle::HasWindowHandle::window_handle(window)
@@ -1498,6 +1514,7 @@ fn main() -> Result<(), String> {
                             settings,
                             system: Default::default(),
                             tray,
+                            updater: updates::State::Idle,
                             autostart: false,
                             exit_confirmed: false,
                             filtering,
@@ -1507,12 +1524,7 @@ fn main() -> Result<(), String> {
                             test_app: None,
                             preview: None,
                             status_known,
-                            applied: (filtering
-                                && local_profile
-                                && rivet_windows::wfp_live::LiveWfpBackend::matches_plan(
-                                    &rivet_wfp::compile(&model.policy),
-                                ))
-                            .then(|| model.policy.clone()),
+                            applied,
                             model,
                             event_sub,
                             event_agg: rivet_events::EventAggregator::new(dedup_ms),
@@ -1582,6 +1594,7 @@ fn main() -> Result<(), String> {
                         d.sync_subscription();
                         d.refresh(cx);
                         d.start_background_loop(cx);
+                        if d.settings.check_updates_on_start { d.check_updates(cx); }
                         cx.spawn(async move |this, cx| {
                             let enabled = cx
                                 .background_executor()

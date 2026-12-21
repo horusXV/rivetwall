@@ -167,11 +167,7 @@ impl EventAggregator {
     /// Ingests a raw event; returns an expired bucket if a previous window for the same key closed.
     pub fn ingest(&mut self, ev: RawNetEvent) -> Option<AggregatedEvent> {
         let key = DedupKey {
-            app: ev
-                .app
-                .as_deref()
-                .map(str::to_ascii_lowercase)
-                .unwrap_or_default(),
+            app: ev.app.as_deref().map(str::to_lowercase).unwrap_or_default(),
             direction: ev.direction.into(),
             protocol: ev.protocol,
             remote_ip: ev.remote.ip(),
@@ -264,7 +260,7 @@ pub fn batch_blocked_alerts(
             .app
             .clone()
             .unwrap_or_else(|| "Неизвестный процесс".into());
-        let key = display_app.to_ascii_lowercase();
+        let key = display_app.to_lowercase();
         let entry = by_app
             .entry(key)
             .or_insert_with(|| (display_app, 0, Vec::new(), ev.last_seen_ms));

@@ -270,13 +270,31 @@ impl FilterPlan {
 }
 
 fn finalize_filter(mut filter: CompiledFilter) -> CompiledFilter {
+    filter.key = filter_key(&filter, true);
+    filter
+}
+
+pub(crate) fn previous_app_key(filter: &CompiledFilter) -> Option<FilterKey> {
+    filter
+        .app
+        .as_ref()
+        .filter(|a| !a.is_ascii())
+        .map(|_| filter_key(filter, false))
+}
+
+fn filter_key(filter: &CompiledFilter, unicode_id: bool) -> FilterKey {
     let mut hasher = Sha256::new();
     hasher.update(PROVIDER_GUID.as_bytes());
     hasher.update(SUBLAYER_GUID.as_bytes());
     hasher.update([filter.layer as u8, filter.weight, filter.action as u8]);
     if let Some(a) = &filter.app {
         hasher.update(b"app:");
-        hasher.update(a.to_ascii_lowercase().as_bytes());
+        if unicode_id && !a.is_ascii() {
+            hasher.update(b"utf16-nt-v2:");
+            hasher.update(a.to_lowercase().as_bytes());
+        } else {
+            hasher.update(a.to_ascii_lowercase().as_bytes());
+        }
     }
     if let Some(s) = &filter.service {
         hasher.update(b"svc:");
@@ -319,8 +337,7 @@ fn finalize_filter(mut filter: CompiledFilter) -> CompiledFilter {
     let digest = hasher.finalize();
     let mut key = [0u8; 16];
     key.copy_from_slice(&digest[..16]);
-    filter.key = FilterKey(key);
-    filter
+    FilterKey(key)
 }
 
 fn layers_for(direction: Direction, family: Family) -> Vec<WfpLayer> {
@@ -356,6 +373,29 @@ fn classify_app_target(app: &str) -> (Option<String>, Option<String>, Option<Str
         (None, Some(app.to_owned()), None)
     } else {
         (Some(app.to_owned()), None, None)
+    }
+}
+
+fn zone_ranges(zone: rivet_policy::NetworkZone, v4: bool) -> Vec<IpRange> {
+    if zone == rivet_policy::NetworkZone::Wan {
+        return wan_ranges(v4);
+    }
+    if v4 {
+        merge_v4(
+            &zone
+                .v4_cidrs()
+                .iter()
+                .map(|s| s.parse().expect("static IPv4 zone"))
+                .collect::<Vec<_>>(),
+        )
+    } else {
+        merge_v6(
+            &zone
+                .v6_cidrs()
+                .iter()
+                .map(|s| s.parse().expect("static IPv6 zone"))
+                .collect::<Vec<_>>(),
+        )
     }
 }
 
@@ -448,45 +488,30 @@ pub fn compile(policy: &Policy) -> FilterPlan {
                 }
             }
 
+            // WFP has no zone condition. Enforce both the address and the zone in the actual ranges.
+            let zone = rule.zone.map(|z| zone_ranges(z, v4));
             for (port, (any_ip, v4_nets, v6_nets)) in by_port {
                 let ranges: Vec<Option<IpRange>> = if any_ip {
-                    if let Some(z) = rule.zone {
-                        if z == rivet_policy::NetworkZone::Wan {
-                            wan_ranges(v4).into_iter().map(Some).collect()
-                        } else {
-                            let cidrs = if v4 { z.v4_cidrs() } else { z.v6_cidrs() };
-                            if cidrs.is_empty() {
-                                if z == rivet_policy::NetworkZone::Cgnat && !v4 {
-                                    Vec::new()
-                                } else {
-                                    vec![None]
-                                }
-                            } else if v4 {
-                                let znets: Vec<Ipv4Net> =
-                                    cidrs.iter().filter_map(|c| c.parse().ok()).collect();
-                                let merged = merge_v4(&znets);
-                                stats.aggregated_ranges += merged.len();
-                                merged.into_iter().map(Some).collect()
-                            } else {
-                                let znets: Vec<Ipv6Net> =
-                                    cidrs.iter().filter_map(|c| c.parse().ok()).collect();
-                                let merged = merge_v6(&znets);
-                                stats.aggregated_ranges += merged.len();
-                                merged.into_iter().map(Some).collect()
-                            }
-                        }
-                    } else {
-                        vec![None]
+                    match &zone {
+                        None => vec![None],
+                        Some(nets) => nets.iter().copied().map(Some).collect(),
                     }
-                } else if v4 {
-                    let merged = merge_v4(&v4_nets);
-                    stats.aggregated_ranges += merged.len();
-                    merged.into_iter().map(Some).collect()
                 } else {
-                    let merged = merge_v6(&v6_nets);
-                    stats.aggregated_ranges += merged.len();
-                    merged.into_iter().map(Some).collect()
+                    let nets = if v4 {
+                        merge_v4(&v4_nets)
+                    } else {
+                        merge_v6(&v6_nets)
+                    };
+                    if let Some(bounds) = &zone {
+                        nets.into_iter()
+                            .flat_map(|net| bounds.iter().filter_map(move |b| net.intersection(*b)))
+                            .map(Some)
+                            .collect()
+                    } else {
+                        nets.into_iter().map(Some).collect()
+                    }
                 };
+                stats.aggregated_ranges += ranges.iter().flatten().count();
 
                 type LocalSpec = (Option<IpRange>, Option<(u16, u16)>);
                 let local_specs: Vec<LocalSpec> = if rule.local.is_empty() {
@@ -494,7 +519,7 @@ pub fn compile(policy: &Policy) -> FilterPlan {
                 } else {
                     rule.local
                         .iter()
-                        .map(|le| {
+                        .filter_map(|le| {
                             let lr = match le.network() {
                                 Some(IpNet::V4(n)) if v4 => Some(IpRange::V4 {
                                     start: n.network(),
@@ -504,9 +529,10 @@ pub fn compile(policy: &Policy) -> FilterPlan {
                                     start: n.network(),
                                     end: n.broadcast(),
                                 }),
-                                _ => None,
+                                Some(_) => return None,
+                                None => None,
                             };
-                            (lr, le.port_range())
+                            Some((lr, le.port_range()))
                         })
                         .collect()
                 };

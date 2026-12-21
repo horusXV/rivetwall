@@ -1140,6 +1140,22 @@ impl Desktop {
                     .flex()
                     .flex_col()
                     .child(profile)
+                    .child(
+                        card("Обновления Rivetwall", p)
+                            .child(self.update_controls(cx))
+                            .child(switch_row(
+                                "update-launch",
+                                "Проверять при запуске",
+                                "Искать стабильные выпуски на GitHub. Файлы загружаются только по вашему выбору.",
+                                s.check_updates_on_start,
+                                Box::new(|d,v,cx|{
+                                    d.settings.check_updates_on_start=v;
+                                    d.persist_settings();
+                                    cx.notify();
+                                }),
+                                cx,
+                            )),
+                    )
                     .child(policy_card)
                     .child(appearance)
                     .child(behavior)
