@@ -176,7 +176,7 @@ pub fn analyze(bytes: &[u8]) -> Result<(Profile, MigrationReport), String> {
         format,
         xml_version: profile.version,
         apps_count: profile.apps.len(),
-        allowed_apps_count: profile.policy.allowed_apps.len(),
+        allowed_apps_count: profile.policy.allowed_app_count(),
         enabled_rules_count: profile.policy.rules.len(),
         disabled_rules_count: profile.disabled.len(),
         warnings: Vec::new(),
@@ -246,9 +246,20 @@ pub fn export_xml(profile: &Profile) -> String {
                 .get(path)
                 .map(|t| format!(r#" timestamp="{t}""#))
                 .unwrap_or_default();
+            let zones = profile
+                .policy
+                .app_zones
+                .get(&path.to_ascii_lowercase())
+                .map(|z| {
+                    format!(
+                        r#" rivet_zones="{}""#,
+                        xml_escape(&serde_json::to_string(z).expect("zone map"))
+                    )
+                })
+                .unwrap_or_default();
             let on = usize::from(allowed.contains(&path.to_ascii_lowercase()));
             xml.push_str(&format!(
-                "    <item path=\"{}\" is_enabled=\"{on}\"{stamp} />\n",
+                "    <item path=\"{}\" is_enabled=\"{on}\"{stamp}{zones} />\n",
                 xml_escape(path)
             ));
         }
@@ -559,11 +570,24 @@ pub fn parse(bytes: &[u8]) -> Result<Profile, String> {
                             "is_enabled",
                             "timestamp",
                             "comment",
+                            "rivet_zones",
                             "is_silent",
                             "is_undeletable",
                         ],
                     )?;
-                    match classify_entry(required(item, "path")?)? {
+                    let entry = if let Some(raw) = item.attribute("rivet_zones") {
+                        let path = app_or_target(required(item, "path")?)?;
+                        let zones: rivet_policy::ZoneAccess = serde_json::from_str(raw)
+                            .map_err(|_| "Некорректные зоны приложения")?;
+                        if zones.is_empty() {
+                            return Err("Пустой набор зон".into());
+                        }
+                        p.policy.app_zones.insert(path.to_ascii_lowercase(), zones);
+                        EntryKind::App(path)
+                    } else {
+                        classify_entry(required(item, "path")?)?
+                    };
+                    match entry {
                         EntryKind::App(path) => {
                             if !paths.insert(path.to_ascii_lowercase()) {
                                 return Err(format!("Повтор приложения {path}"));

@@ -227,3 +227,82 @@ fn compiled_profiles_and_defaults_match_policy_explain() {
         }
     }
 }
+
+#[test]
+fn zones_match_policy_in_both_directions_and_never_grant_other_apps() {
+    use rivet_policy::NetworkZone::*;
+    let mut p = Policy::default();
+    let app = r"C:\Tools\Chat.exe";
+    p.app_zones.insert(
+        app.to_ascii_lowercase(),
+        [
+            (Loopback, Action::Allow),
+            (Wan, Action::Allow),
+            (Cgnat, Action::Block),
+        ]
+        .into(),
+    );
+    let plan = compile(&p);
+    assert!(p.rules.is_empty());
+    for direction in [Direction::In, Direction::Out] {
+        for (remote, expected) in [
+            ("127.0.0.1:80", Action::Allow),
+            ("[::1]:80", Action::Allow),
+            ("203.0.113.1:443", Action::Allow),
+            ("[2001:db8::1]:443", Action::Allow),
+            ("192.168.1.1:53", Action::Block),
+            ("[fe80::1]:80", Action::Block),
+            ("100.64.10.1:443", Action::Block),
+        ] {
+            let flow = Flow {
+                app,
+                remote: remote.parse().unwrap(),
+                direction,
+                protocol: 17,
+            };
+            assert_eq!(p.explain(&flow).action, expected);
+            assert_eq!(plan.evaluate(&flow).unwrap().action, expected, "{remote}");
+            let other = Flow {
+                app: r"C:\Other.exe",
+                ..flow
+            };
+            assert_eq!(plan.evaluate(&other).unwrap().action, Action::Block);
+        }
+    }
+}
+
+#[test]
+fn explicit_endpoint_beats_zone_but_zone_beats_global_loopback() {
+    let app = r"C:\Tools\Chat.exe";
+    let mut p = Policy {
+        allow_loopback: true,
+        allowed_apps: vec![app.into()],
+        ..Default::default()
+    };
+    p.app_zones.insert(
+        app.to_ascii_lowercase(),
+        [(rivet_policy::NetworkZone::Loopback, Action::Block)].into(),
+    );
+    p.rules.push(Rule {
+        name: "specific".into(),
+        apps: vec![app.into()],
+        remote: vec!["127.0.0.1:80".parse().unwrap()],
+        action: Action::Allow,
+        ..Rule::default_empty()
+    });
+    let plan = compile(&p);
+    for (remote, expected) in [
+        ("127.0.0.1:80", Action::Allow),
+        ("127.0.0.1:81", Action::Block),
+        ("[::1]:80", Action::Block),
+    ] {
+        let flow = Flow {
+            app,
+            remote: remote.parse().unwrap(),
+            direction: Direction::Out,
+            protocol: 6,
+        };
+        assert_eq!(p.explain(&flow).action, expected);
+        assert_eq!(plan.evaluate(&flow).unwrap().action, expected);
+    }
+}

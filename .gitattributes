@@ -1,0 +1,6 @@
+# Count the Rust workspace, including build scripts and integration tests.
+*.rs linguist-language=Rust linguist-detectable=true
+# Profile examples and Windows packaging resources are supporting files.
+fixtures/** linguist-detectable=false
+*.rc linguist-detectable=false
+*.iss linguist-detectable=false

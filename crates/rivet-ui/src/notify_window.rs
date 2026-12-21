@@ -1,9 +1,9 @@
 //! Standalone compact, draggable Rivetwall network notification window with IPCheck.
 use super::*;
 use gpui::{
-    AnyWindowHandle, Bounds, Context, FontWeight, Point, RenderImage, TitlebarOptions, WeakEntity,
-    Window, WindowBounds, WindowControlArea, WindowHandle, WindowKind, WindowOptions, div, img,
-    prelude::*, px, rgb, size,
+    Bounds, Context, FontWeight, Point, RenderImage, TitlebarOptions, WeakEntity, Window,
+    WindowBounds, WindowControlArea, WindowHandle, WindowKind, WindowOptions, div, img, prelude::*,
+    px, rgb, size,
 };
 use gpui_kit_assets::IconName as I;
 use rivet_events::AggregatedEvent;
@@ -29,7 +29,6 @@ struct QueuedAlert {
 
 pub(super) struct NotifyPopup {
     desktop: WeakEntity<Desktop>,
-    main_window: AnyWindowHandle,
     queue: Vec<QueuedAlert>,
     active_key: Option<String>,
     last_dark: bool,
@@ -179,7 +178,6 @@ fn trust_pill(label: impl Into<gpui::SharedString>, fg: u32, bg: u32, border: u3
 impl NotifyPopup {
     pub(super) fn open(
         desktop: Entity<Desktop>,
-        main_window: AnyWindowHandle,
         cx: &mut App,
     ) -> gpui::Task<gpui::Result<WindowHandle<Self>>> {
         let popup_size = size(px(POPUP_W), px(POPUP_H));
@@ -231,7 +229,6 @@ impl NotifyPopup {
                     };
                     let mut popup = Self {
                         desktop: weak_desktop,
-                        main_window,
                         queue: Vec::new(),
                         active_key: None,
                         last_dark: initial_palette.dark,
@@ -313,9 +310,13 @@ impl NotifyPopup {
         }
 
         for item in &mut self.queue {
-            if let Some((_, _, attempts, eps)) = grouped.get(&item.key)
-                && (item.attempts != *attempts || item.endpoints.len() != eps.len())
+            if let Some((_, event, attempts, eps)) = grouped.get(&item.key)
+                && (item.attempts != *attempts
+                    || item.endpoints != *eps
+                    || item.event.protocol != event.protocol
+                    || item.event.direction != event.direction)
             {
+                item.event = event.clone();
                 item.attempts = *attempts;
                 item.endpoints = eps.clone();
                 if self.active_key.as_deref() == Some(item.key.as_str()) {
@@ -788,9 +789,7 @@ impl Render for NotifyPopup {
                 .detach();
             }));
 
-        let dismiss_app = event.app.clone();
-        let rule_event = event.clone();
-        let main_window = self.main_window;
+        let deny_event = event.clone();
         let weak_desktop = self.desktop.clone();
 
         // Clickable scrollable popover listing all endpoints this app tried to reach
@@ -880,13 +879,13 @@ impl Render for NotifyPopup {
             let full_target = allow_target.clone();
             let ev_port = event.clone();
             let ev_addr = event.clone();
-            let port_label = format!("Только порт :{port} ({})", proto_label(event.protocol));
-            let addr_label = format!("Только {remote_ip}:{port}");
+            let port_label = format!("Только *:{port} ({})", proto_label(event.protocol));
+            let addr_label = format!("Только {}", event.remote);
             let mut menu = div()
                 .absolute()
                 .bottom(px(48.))
                 .right(px(14.))
-                .w(px(236.))
+                .w(px(if event.remote.is_ipv6() { 340. } else { 236. }))
                 .rounded_lg()
                 .shadow_md()
                 .border_1()
@@ -1362,81 +1361,32 @@ impl Render for NotifyPopup {
                     .bg(rgb(p.surface))
                     .border_t_1()
                     .border_color(rgb(p.border_subtle))
-                    // Left utilities: Rule + Clear All
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap_1p5()
-                            .child(
-                                div()
-                                    .id("notify-rule-btn")
-                                    .h(px(28.))
-                                    .px_2p5()
-                                    .rounded_md()
-                                    .flex()
-                                    .items_center()
-                                    .gap_1()
-                                    .bg(rgb(p.surface_alt))
-                                    .border_1()
-                                    .border_color(rgb(p.border))
-                                    .text_size(px(11.5))
-                                    .font_weight(FontWeight::MEDIUM)
-                                    .text_color(rgb(p.text_secondary))
-                                    .when(can_rule, |el| {
-                                        let d_weak = weak_desktop.clone();
-                                        let ev = rule_event.clone();
-                                        el.cursor_pointer()
-                                            .hover(move |s| {
-                                                s.bg(rgb(p.hover))
-                                                    .border_color(rgb(p.border_strong))
-                                                    .text_color(rgb(p.text))
-                                            })
-                                            .on_click(cx.listener(move |this, _, _, cx| {
-                                                this.timer_menu_open = false;
-                                                this.endpoints_open = false;
-                                                let _ = main_window.update(cx, |_, mw, cx| {
-                                                    mw.activate_window();
-                                                    let _ = d_weak.update(cx, |d, cx| {
-                                                        d.alerts.retain(|e| e.app != ev.app);
-                                                        d.edit_alert_rule(&ev, mw, cx);
-                                                        d.sync_notify_window(cx);
-                                                        cx.notify();
-                                                    });
-                                                });
-                                            }))
-                                    })
-                                    .when(!can_rule, |el| el.opacity(0.4))
-                                    .child(icon(I::SlidersHorizontal, p.text_secondary))
-                                    .child("Правило"),
-                            )
-                            .when(queued_apps > 1, |v| {
-                                v.child(
-                                    div()
-                                        .id("notify-clear-all-btn")
-                                        .h(px(28.))
-                                        .px_2()
-                                        .rounded_md()
-                                        .flex()
-                                        .items_center()
-                                        .cursor_pointer()
-                                        .text_size(px(11.5))
-                                        .text_color(rgb(p.text_secondary))
-                                        .hover(move |s| s.bg(rgb(p.hover)).text_color(rgb(p.text)))
-                                        .child("Скрыть все")
-                                        .on_click(cx.listener({
-                                            let d_weak = weak_desktop.clone();
-                                            move |this, _, _, cx| {
-                                                this.timer_menu_open = false;
-                                                this.endpoints_open = false;
-                                                let _ = d_weak.update(cx, |d, cx| {
-                                                    d.dismiss_all_alerts(cx);
-                                                });
-                                            }
-                                        })),
-                                )
-                            }),
-                    )
+                    .child(div().flex().items_center().when(queued_apps > 1, |v| {
+                        v.child(
+                            div()
+                                .id("notify-clear-all-btn")
+                                .h(px(28.))
+                                .px_2()
+                                .rounded_md()
+                                .flex()
+                                .items_center()
+                                .cursor_pointer()
+                                .text_size(px(11.5))
+                                .text_color(rgb(p.text_secondary))
+                                .hover(move |s| s.bg(rgb(p.hover)).text_color(rgb(p.text)))
+                                .child("Скрыть все")
+                                .on_click(cx.listener({
+                                    let d_weak = weak_desktop.clone();
+                                    move |this, _, _, cx| {
+                                        this.timer_menu_open = false;
+                                        this.endpoints_open = false;
+                                        let _ = d_weak.update(cx, |d, cx| {
+                                            d.dismiss_all_alerts(cx);
+                                        });
+                                    }
+                                })),
+                        )
+                    }))
                     // Right decision buttons: Block/Dismiss + Split Allow
                     .child(
                         div()
@@ -1465,16 +1415,20 @@ impl Render for NotifyPopup {
                                     .font_weight(FontWeight::MEDIUM)
                                     .text_color(rgb(p.text))
                                     .child(icon(I::Ban, p.red))
-                                    .child("Запретить")
+                                    .child(if allow_target.is_some() {
+                                        "Запретить"
+                                    } else {
+                                        "Скрыть на 10 мин"
+                                    })
                                     .on_click(cx.listener({
                                         let d_weak = weak_desktop.clone();
                                         move |this, _, _, cx| {
                                             this.timer_menu_open = false;
                                             this.endpoints_open = false;
                                             let _ = d_weak.update(cx, |d, cx| {
-                                                d.dismiss_alert_app(
-                                                    dismiss_app.as_deref(),
-                                                    remote_ip,
+                                                d.decide_zone_from_alert(
+                                                    &deny_event,
+                                                    Action::Block,
                                                     cx,
                                                 );
                                             });
@@ -1508,7 +1462,11 @@ impl Render for NotifyPopup {
                                                         this.timer_menu_open = false;
                                                         this.endpoints_open = false;
                                                         let _ = d_weak.update(cx, |d, cx| {
-                                                            d.allow_zone_from_alert(&ev_zone, cx);
+                                                            d.decide_zone_from_alert(
+                                                                &ev_zone,
+                                                                Action::Allow,
+                                                                cx,
+                                                            );
                                                         });
                                                     }))
                                             })
@@ -1516,9 +1474,8 @@ impl Render for NotifyPopup {
                                             .child(icon(I::Check, p.accent_fg))
                                             .child(match zone {
                                                 NetworkZone::Loopback => "Разрешить Localhost",
-                                                NetworkZone::Lan | NetworkZone::LinkLocal => {
-                                                    "Разрешить LAN"
-                                                }
+                                                NetworkZone::LinkLocal => "Разрешить Link-Local",
+                                                NetworkZone::Lan => "Разрешить LAN",
                                                 NetworkZone::Cgnat => "Разрешить VPN",
                                                 NetworkZone::Wan => "Разрешить Интернет",
                                             }),

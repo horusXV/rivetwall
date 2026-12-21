@@ -97,6 +97,7 @@ impl fmt::Display for FilterKey {
 pub enum FilterSource {
     NetworkProfile(String),
     Rule(String),
+    AppZone(String),
     LoopbackAllow,
     AppAllow(String),
     ServiceAllow(String),
@@ -109,6 +110,7 @@ impl fmt::Display for FilterSource {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::NetworkProfile(name) => write!(f, "Сетевой профиль: {name}"),
+            Self::AppZone(name) => write!(f, "Доступ приложения: {name}"),
             Self::Rule(name) => write!(f, "Правило: {name}"),
             Self::LoopbackAllow => f.write_str("Разрешение Loopback"),
             Self::AppAllow(_) => f.write_str("Разрешение приложения"),
@@ -151,6 +153,15 @@ impl CompiledFilter {
         }
         if let Some(app) = &self.app
             && !rivet_policy::app_matches(app, flow.app)
+        {
+            return false;
+        }
+        if self.app.is_none()
+            && self
+                .service
+                .as_ref()
+                .or(self.package.as_ref())
+                .is_some_and(|id| !id.eq_ignore_ascii_case(flow.app))
         {
             return false;
         }
@@ -339,8 +350,8 @@ fn layers_for(direction: Direction, family: Family) -> Vec<WfpLayer> {
 }
 
 fn classify_app_target(app: &str) -> (Option<String>, Option<String>, Option<String>) {
-    if app.starts_with("S-1-15-2-") {
-        (None, None, Some(app.to_owned()))
+    if app.to_ascii_uppercase().starts_with("S-1-15-2-") {
+        (None, None, Some(app.to_ascii_uppercase()))
     } else if !app.eq_ignore_ascii_case("System") && !app.contains(['\\', '/', ':', '*', '?']) {
         (None, Some(app.to_owned()), None)
     } else {
@@ -369,17 +380,48 @@ pub fn compile(policy: &Policy) -> FilterPlan {
         }
     };
 
-    for rule in &policy.rules {
-        let weight = match rule.action {
-            Action::Block => WEIGHT_EXPLICIT_BLOCK,
-            Action::Allow => WEIGHT_EXPLICIT_ALLOW,
+    // Reuse the endpoint expansion for zones without exposing synthetic rules in the profile.
+    let zone_rules: Vec<_> = policy
+        .app_zones
+        .iter()
+        .flat_map(|(app, zones)| {
+            zones
+                .iter()
+                .map(move |(&zone, &action)| rivet_policy::Rule {
+                    name: format!("{app} · {zone}"),
+                    apps: vec![app.clone()],
+                    direction: rivet_policy::Direction::Both,
+                    protocol: None,
+                    action,
+                    zone: Some(zone),
+                    ..rivet_policy::Rule::default_empty()
+                })
+        })
+        .collect();
+    for (rule, is_zone) in policy
+        .rules
+        .iter()
+        .map(|r| (r, false))
+        .chain(zone_rules.iter().map(|r| (r, true)))
+    {
+        let weight = if is_zone {
+            WEIGHT_LOOPBACK_ALLOW + 1
+        } else {
+            match rule.action {
+                Action::Block => WEIGHT_EXPLICIT_BLOCK,
+                Action::Allow => WEIGHT_EXPLICIT_ALLOW,
+            }
         };
         let apps: Vec<Option<String>> = if rule.apps.is_empty() {
             vec![None]
         } else {
             rule.apps.iter().cloned().map(Some).collect()
         };
-        let source = FilterSource::Rule(rule.name.clone());
+        let source = if is_zone {
+            FilterSource::AppZone(rule.name.clone())
+        } else {
+            FilterSource::Rule(rule.name.clone())
+        };
 
         for layer in layers_for(rule.direction, rule.family) {
             let v4 = layer.is_v4();

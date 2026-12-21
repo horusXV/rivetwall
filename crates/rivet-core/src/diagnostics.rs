@@ -235,7 +235,11 @@ pub fn diff_documents(base: &Document, current: &Document) -> DocumentDiff {
     for (app, &cur_on) in &cur_apps {
         match base_apps.get(app) {
             None => diff.apps_added += 1,
-            Some(&base_on) if base_on != cur_on => diff.apps_toggled += 1,
+            Some(&base_on)
+                if base_on != cur_on || base.app_zones.get(app) != current.app_zones.get(app) =>
+            {
+                diff.apps_toggled += 1
+            }
             _ => {}
         }
     }
@@ -276,6 +280,7 @@ mod tests {
 
     fn empty_doc() -> Document {
         Document {
+            app_zones: Default::default(),
             apps: vec![],
             added: Default::default(),
             rules: vec![],

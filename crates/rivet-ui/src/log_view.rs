@@ -250,9 +250,9 @@ pub(super) fn can_check(e: &Event) -> bool {
         && event_path(e).is_some()
 }
 
-/// Any TCP/UDP event with a valid remote endpoint can produce an exact rule (scoped to app or IP/port).
 pub(super) fn can_create_rule(e: &Event) -> bool {
-    matches!(e.protocol, 6 | 17)
+    allow_target(e).is_some()
+        && matches!(e.protocol, 6 | 17)
         && e.remote.port() != 0
         && !e.remote.ip().is_unspecified()
         && e.direction != Direction::Both
@@ -278,20 +278,35 @@ fn alert_rule(e: &Event) -> Option<Rule> {
     if !can_create_rule(e) {
         return None;
     }
-    let target = allow_target(e);
-    let name = match target {
-        Some(t) => format!("{} · {} {}", basename(t), protocol(e.protocol), e.remote),
-        None => format!("{} {}", protocol(e.protocol), e.remote),
-    };
+    let target = allow_target(e)?;
     Some(Rule {
-        name,
-        apps: target.map(|t| vec![t.to_owned()]).unwrap_or_default(),
+        name: format!(
+            "{} · {} {}",
+            basename(target),
+            protocol(e.protocol),
+            e.remote
+        ),
+        apps: vec![target.to_owned()],
         remote: rivet_core::parse_remote(&e.remote.to_string()).ok()?,
         action: Action::Allow,
         protocol: Some(e.protocol),
         direction: e.direction,
         ..Rule::default_empty()
     })
+}
+
+fn scoped_alert_rule(e: &Event, port_only: bool) -> Option<Rule> {
+    let mut rule = alert_rule(e)?;
+    if port_only {
+        rule.remote = rivet_core::parse_remote(&e.remote.port().to_string()).ok()?;
+        rule.name = format!(
+            "{} · {} *:{}",
+            basename(&rule.apps[0]),
+            protocol(e.protocol),
+            e.remote.port()
+        );
+    }
+    Some(rule)
 }
 
 fn empty_message(
@@ -333,6 +348,14 @@ fn empty_message(
     }
 }
 
+pub(super) fn zone_denied(policy: &rivet_policy::Policy, e: &Event) -> bool {
+    e.app
+        .as_deref()
+        .and_then(|a| policy.app_zones.get(&a.to_ascii_lowercase()))
+        .and_then(|zones| zones.get(&rivet_policy::NetworkZone::classify(e.remote.ip())))
+        == Some(&Action::Block)
+}
+
 pub(super) fn alert_zone_key(app: Option<&str>, ip: std::net::IpAddr) -> String {
     let base = app
         .filter(|s| !s.is_empty())
@@ -340,7 +363,8 @@ pub(super) fn alert_zone_key(app: Option<&str>, ip: std::net::IpAddr) -> String 
         .to_ascii_lowercase();
     let z = match rivet_policy::zone::NetworkZone::classify(ip) {
         rivet_policy::zone::NetworkZone::Loopback => "lo",
-        rivet_policy::zone::NetworkZone::Lan | rivet_policy::zone::NetworkZone::LinkLocal => "lan",
+        rivet_policy::zone::NetworkZone::Lan => "lan",
+        rivet_policy::NetworkZone::LinkLocal => "link",
         rivet_policy::zone::NetworkZone::Cgnat => "vpn",
         rivet_policy::zone::NetworkZone::Wan => "wan",
     };
@@ -367,17 +391,19 @@ impl Desktop {
         }
     }
 
-    pub(super) fn edit_alert_rule(&mut self, e: &Event, w: &mut Window, cx: &mut Context<Self>) {
-        if let Some(rule) = alert_rule(e) {
-            self.open_editor(None, rule, w, cx);
-        }
-    }
-
     pub(super) fn allow_app_from_alert(&mut self, path: &str, cx: &mut Context<Self>) {
+        if let Err(err) = self.model.add_app(path).and_then(|i| {
+            self.toggle(i, true);
+            self.save()
+        }) {
+            self.notice = err;
+            cx.notify();
+            return;
+        }
         let base = path.to_ascii_lowercase();
         let until = std::time::Instant::now()
             + std::time::Duration::from_secs(self.settings.notify_mute_secs.clamp(5, 300));
-        for z in ["lo", "lan", "vpn", "wan"] {
+        for z in ["lo", "lan", "link", "vpn", "wan"] {
             self.muted_alerts.insert(format!("{base}#{z}"), until);
         }
         self.alerts.retain(|e| {
@@ -385,128 +411,75 @@ impl Desktop {
                 .as_deref()
                 .is_some_and(|a| a.eq_ignore_ascii_case(path))
         });
-        match self.model.add_app(path) {
-            Ok(idx) => {
-                self.toggle(idx, true);
-                if let Err(e) = self.save() {
-                    self.notice = format!("Разрешено в черновике · {e}");
-                }
-            }
-            Err(e) => self.notice = e,
-        }
         self.sync_notify_window(cx);
         cx.notify();
     }
 
-    /// Creates and immediately applies a zone-scoped Allow rule (Localhost / LAN / VPN / WAN)
-    /// without granting unrestricted access to other network zones.
-    pub(super) fn allow_zone_from_alert(&mut self, e: &Event, cx: &mut Context<Self>) {
-        let Some(target) = allow_target(e).map(str::to_owned) else {
+    pub(super) fn decide_zone_from_alert(
+        &mut self,
+        e: &Event,
+        action: Action,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(target) = allow_target(e) else {
+            self.dismiss_alert_app(e.app.as_deref(), e.remote.ip(), cx);
             return;
         };
-        let zone = rivet_policy::zone::NetworkZone::classify(e.remote.ip());
-        let zone_short = match zone {
-            rivet_policy::zone::NetworkZone::Loopback => "Localhost",
-            rivet_policy::zone::NetworkZone::Lan => "Локальная сеть (LAN)",
-            rivet_policy::zone::NetworkZone::LinkLocal => "Link-Local",
-            rivet_policy::zone::NetworkZone::Cgnat => "Mesh-VPN (CGNAT)",
-            rivet_policy::zone::NetworkZone::Wan => "Интернет (WAN)",
-        };
-        let key = alert_zone_key(e.app.as_deref(), e.remote.ip());
-        self.muted_alerts.insert(
-            key.clone(),
-            std::time::Instant::now()
-                + std::time::Duration::from_secs(self.settings.notify_mute_secs.clamp(5, 300)),
-        );
-        self.alerts
-            .retain(|ev| alert_zone_key(ev.app.as_deref(), ev.remote.ip()) != key);
-
-        // Ensure the app is listed in the profile (without turning on unrestricted full access).
-        let _ = self.model.add_app(&target);
-
-        let name = format!("{} · {zone_short}", basename(&target));
-        let rule = Rule {
-            name: name.clone(),
-            apps: vec![target],
-            remote: vec![rivet_policy::Endpoint::default()],
-            action: Action::Allow,
-            protocol: None,
-            direction: Direction::Both,
-            zone: Some(zone),
-            ..Rule::default_empty()
-        };
-        match self.model.put_rule(None, rule) {
-            Ok(_) => {
-                if let Err(err) = self.save() {
-                    self.notice = format!("Правило зоны добавлено в черновик · {err}");
-                } else {
-                    self.notice = format!("Разрешено: {name}");
-                }
+        let zone = rivet_policy::NetworkZone::classify(e.remote.ip());
+        match self
+            .model
+            .set_app_zone(target, zone, action)
+            .and_then(|_| self.save())
+        {
+            Ok(()) => {
+                let key = alert_zone_key(e.app.as_deref(), e.remote.ip());
+                self.muted_alerts.insert(
+                    key.clone(),
+                    std::time::Instant::now()
+                        + std::time::Duration::from_secs(
+                            self.settings.notify_mute_secs.clamp(5, 300),
+                        ),
+                );
+                self.alerts
+                    .retain(|ev| alert_zone_key(ev.app.as_deref(), ev.remote.ip()) != key);
+                self.folded[usize::from(action == Action::Allow)] = false;
+                self.sync_notify_window(cx);
             }
             Err(err) => self.notice = err,
         }
-        self.sync_notify_window(cx);
         cx.notify();
     }
 
-    /// Creates and immediately applies a scoped Allow rule (either port-only or exact IP:port).
     pub(super) fn allow_scoped_rule_from_alert(
         &mut self,
         e: &Event,
         port_only: bool,
         cx: &mut Context<Self>,
     ) {
-        if !can_create_rule(e) {
+        let Some(rule) = scoped_alert_rule(e, port_only) else {
             return;
-        }
-        let target = allow_target(e);
-        let remote_spec = if port_only {
-            format!(":{}", e.remote.port())
+        };
+        let result = if let Some(i) = self.model.doc.rules.iter().position(|r| r == &rule) {
+            self.model.doc.flags[self.model.doc.apps.len() + i] = true;
+            self.model.rebuild();
+            Ok(())
         } else {
-            e.remote.to_string()
+            self.model.add_scoped_rule(rule).map(|_| ())
         };
-        let Ok(remote) = rivet_core::parse_remote(&remote_spec) else {
-            self.notice = format!("Не удалось разобрать адрес {remote_spec}");
-            cx.notify();
-            return;
-        };
-        let proto = protocol(e.protocol);
-        let name = match target {
-            Some(t) if port_only => format!("{} · {} :{}", basename(t), proto, e.remote.port()),
-            Some(t) => format!("{} · {} {}", basename(t), proto, e.remote),
-            None if port_only => format!("{proto} :{}", e.remote.port()),
-            None => format!("{proto} {}", e.remote),
-        };
-        let rule = Rule {
-            name: name.clone(),
-            apps: target.map(|t| vec![t.to_owned()]).unwrap_or_default(),
-            remote,
-            action: Action::Allow,
-            protocol: Some(e.protocol),
-            direction: e.direction,
-            ..Rule::default_empty()
-        };
-
-        let key = alert_zone_key(e.app.as_deref(), e.remote.ip());
-        self.muted_alerts.insert(
-            key.clone(),
-            std::time::Instant::now()
-                + std::time::Duration::from_secs(self.settings.notify_mute_secs.clamp(5, 300)),
-        );
-        self.alerts
-            .retain(|ev| alert_zone_key(ev.app.as_deref(), ev.remote.ip()) != key);
-
-        match self.model.put_rule(None, rule) {
-            Ok(_) => {
-                if let Err(err) = self.save() {
-                    self.notice = format!("Правило добавлено в черновик · {err}");
-                } else {
-                    self.notice = format!("Разрешено правило: {name}");
-                }
+        match result.and_then(|_| self.save()) {
+            Ok(()) => {
+                self.alerts.retain(|other| {
+                    !(other.app.as_deref().is_some_and(|a| {
+                        a.eq_ignore_ascii_case(allow_target(e).unwrap_or_default())
+                    }) && other.protocol == e.protocol
+                        && other.direction == e.direction
+                        && other.remote.port() == e.remote.port()
+                        && (port_only || other.remote == e.remote))
+                });
+                self.sync_notify_window(cx);
             }
             Err(err) => self.notice = err,
         }
-        self.sync_notify_window(cx);
         cx.notify();
     }
 
@@ -2183,6 +2156,21 @@ mod tests {
             source_label: "Rivetwall · DNS".into(),
             unknown_filter: false,
         }
+    }
+    #[test]
+    fn notification_scopes_keep_the_target_and_protocol() {
+        let mut e = sample_event();
+        let exact = scoped_alert_rule(&e, false).unwrap();
+        let port = scoped_alert_rule(&e, true).unwrap();
+        assert_eq!(exact.apps, vec![e.app.clone().unwrap()]);
+        assert_eq!(port.apps, exact.apps);
+        assert_eq!(port.protocol, Some(17));
+        assert_eq!(port.direction, Direction::In);
+        assert_eq!(port.remote[0].input(), "53");
+        assert_eq!(exact.remote[0].network().unwrap().addr(), e.remote.ip());
+        e.app = None;
+        assert!(scoped_alert_rule(&e, true).is_none());
+        assert!(scoped_alert_rule(&e, false).is_none());
     }
     #[test]
     fn exact_filters_combine_with_ipv6_and_text() {

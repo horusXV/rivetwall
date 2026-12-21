@@ -171,8 +171,12 @@ pub struct Flow<'a> {
     pub remote: SocketAddr,
 }
 
+pub type ZoneAccess = std::collections::BTreeMap<NetworkZone, Action>;
+pub type AppZones = std::collections::BTreeMap<String, ZoneAccess>;
+
 #[derive(Debug, Clone)]
 pub struct Policy {
+    pub app_zones: AppZones,
     pub rules: Vec<Rule>,
     pub allowed_apps: Vec<String>,
     pub allowed_services: Vec<String>,
@@ -186,6 +190,7 @@ pub struct Policy {
 impl Default for Policy {
     fn default() -> Self {
         Self {
+            app_zones: AppZones::new(),
             rules: Vec::new(),
             allowed_apps: Vec::new(),
             allowed_services: Vec::new(),
@@ -268,6 +273,24 @@ impl Rule {
 }
 
 impl Policy {
+    pub fn allowed_app_count(&self) -> usize {
+        let mut count = self.allowed_apps.len();
+        if !self.app_zones.is_empty() {
+            let full: std::collections::HashSet<_> = self
+                .allowed_apps
+                .iter()
+                .map(|a| a.to_ascii_lowercase())
+                .collect();
+            count += self
+                .app_zones
+                .iter()
+                .filter(|(path, zones)| {
+                    zones.values().any(|a| *a == Action::Allow) && !full.contains(*path)
+                })
+                .count();
+        }
+        count
+    }
     pub fn explain(&self, f: &Flow<'_>) -> Decision<'_> {
         self.explain_with_local(f, None, None)
     }
@@ -312,6 +335,14 @@ impl Policy {
             }
         }
         out.allowed_apps = resolved_apps;
+        out.app_zones.retain(|app, _| {
+            if is_disk_path(app) && !file_exists(app) {
+                skipped.push(app.clone());
+                false
+            } else {
+                true
+            }
+        });
 
         let mut resolved_rules = Vec::with_capacity(self.rules.len());
         for rule in &self.rules {
@@ -393,6 +424,15 @@ impl Policy {
             {
                 winner = Some((rule.action, rule.name.as_str()));
             }
+        }
+        if let Some(&action) = self
+            .app_zones
+            .get(&f.app.to_ascii_lowercase())
+            .and_then(|zones| zones.get(&zone))
+        {
+            let name = "Доступ приложения по зоне";
+            matches.push(name);
+            winner.get_or_insert((action, name));
         }
         if self.allow_loopback && zone == NetworkZone::Loopback {
             let name = "Разрешение Loopback";

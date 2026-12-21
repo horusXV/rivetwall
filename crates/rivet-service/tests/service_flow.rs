@@ -427,3 +427,34 @@ fn get_profile_requires_admin_and_returns_latest_document() {
             .any(|a| a.eq_ignore_ascii_case(r"C:\Demo\Pulled.exe"))
     );
 }
+
+#[test]
+fn published_zone_access_and_global_reset_are_applied_by_service() {
+    let mut core = make_service();
+    let mut candidate = Model::from_backup(&core.model.backup().unwrap()).unwrap();
+    let app = r"C:\Tools\Chat.exe";
+    let rules = candidate.doc.rules.clone();
+    candidate
+        .set_app_zone(app, rivet_policy::NetworkZone::Wan, Action::Allow)
+        .unwrap();
+    core.handle(
+        &admin(),
+        Request::PublishProfile {
+            expected_revision: None,
+            document: String::from_utf8(candidate.backup().unwrap()).unwrap(),
+        },
+    )
+    .unwrap();
+    assert_eq!(core.model.policy.app_zones, candidate.policy.app_zones);
+    assert_eq!(core.model.doc.rules, rules);
+    core.handle(
+        &admin(),
+        Request::SetAppAllowed {
+            expected_revision: Some(1),
+            app: app.into(),
+            allowed: false,
+        },
+    )
+    .unwrap();
+    assert!(core.model.policy.app_zones.is_empty());
+}

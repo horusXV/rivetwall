@@ -62,7 +62,7 @@ impl<B: WfpBackend> ServiceCore<B> {
             // Drop uninstalled bare service names so WFP compilation never aborts on stale services.
             let is_valid_entry = |entry: &str| {
                 if entry.eq_ignore_ascii_case("System")
-                    || entry.starts_with("S-1-15-2-")
+                    || entry.to_ascii_uppercase().starts_with("S-1-15-2-")
                     || entry.contains(['\\', '/', ':'])
                 {
                     true
@@ -70,6 +70,7 @@ impl<B: WfpBackend> ServiceCore<B> {
                     rivet_windows::sid::service_sid_string(entry).is_ok()
                 }
             };
+            resolved.app_zones.retain(|a, _| is_valid_entry(a));
             resolved.allowed_apps.retain(|a| is_valid_entry(a));
             resolved
                 .allowed_services
@@ -213,7 +214,7 @@ impl<B: WfpBackend> ServiceCore<B> {
             } => {
                 check_revision(expected_revision, self.model.head)?;
                 let idx = self.model.add_app(&app).map_err(IpcError::InvalidRequest)?;
-                self.model.doc.flags[idx] = allowed;
+                self.model.set_app_access(idx, allowed);
                 self.model.rebuild();
                 self.commit_mutation()
             }

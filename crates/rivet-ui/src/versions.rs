@@ -271,6 +271,12 @@ fn short_summary(prev: Option<&rivet_core::Document>, cur: &rivet_core::Document
             items.push(format!("- {kind} {x}"));
         }
     }
+    for path in &cur.apps {
+        let key = path.to_ascii_lowercase();
+        if prev.app_zones.get(&key) != cur.app_zones.get(&key) {
+            items.push(format!("зоны {}", basename(path)));
+        }
+    }
     if prev.network_profile != cur.network_profile {
         items.push(format!("режим {:?}", cur.network_profile));
     }
@@ -324,6 +330,10 @@ fn changes(now: &rivet_core::Document, target: &rivet_core::Document) -> Vec<Str
     let before = entries(now);
     let after = entries(target);
     for (path, on) in &after {
+        let key = path.to_ascii_lowercase();
+        if now.app_zones.get(&key) != target.app_zones.get(&key) {
+            lines.push(format!("Изменить зоны · {path}"));
+        }
         if before.get(path) != Some(on) {
             lines.push(format!(
                 "{} · {path}",

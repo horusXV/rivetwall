@@ -5003,7 +5003,7 @@ dependencies = [
 
 [[package]]
 name = "rivet-cli"
-version = "1.0.0"
+version = "1.0.1"
 dependencies = [
  "clap",
  "rivet-core",
@@ -5016,7 +5016,7 @@ dependencies = [
 
 [[package]]
 name = "rivet-core"
-version = "1.0.0"
+version = "1.0.1"
 dependencies = [
  "rivet-import",
  "rivet-policy",
@@ -5027,7 +5027,7 @@ dependencies = [
 
 [[package]]
 name = "rivet-events"
-version = "1.0.0"
+version = "1.0.1"
 dependencies = [
  "rivet-policy",
  "serde",
@@ -5035,16 +5035,17 @@ dependencies = [
 
 [[package]]
 name = "rivet-import"
-version = "1.0.0"
+version = "1.0.1"
 dependencies = [
  "rivet-policy",
  "roxmltree",
+ "serde_json",
  "sha2 0.10.9",
 ]
 
 [[package]]
 name = "rivet-ipc"
-version = "1.0.0"
+version = "1.0.1"
 dependencies = [
  "rivet-events",
  "rivet-policy",
@@ -5055,7 +5056,7 @@ dependencies = [
 
 [[package]]
 name = "rivet-policy"
-version = "1.0.0"
+version = "1.0.1"
 dependencies = [
  "ipnet",
  "serde",
@@ -5063,7 +5064,7 @@ dependencies = [
 
 [[package]]
 name = "rivet-service"
-version = "1.0.0"
+version = "1.0.1"
 dependencies = [
  "clap",
  "rivet-core",
@@ -5078,7 +5079,7 @@ dependencies = [
 
 [[package]]
 name = "rivet-storage"
-version = "1.0.0"
+version = "1.0.1"
 dependencies = [
  "rusqlite",
  "sha2 0.10.9",
@@ -5086,7 +5087,7 @@ dependencies = [
 
 [[package]]
 name = "rivet-ui"
-version = "1.0.0"
+version = "1.0.1"
 dependencies = [
  "embed-resource",
  "gpui",
@@ -5107,7 +5108,7 @@ dependencies = [
 
 [[package]]
 name = "rivet-wfp"
-version = "1.0.0"
+version = "1.0.1"
 dependencies = [
  "ipnet",
  "rivet-policy",
@@ -5117,7 +5118,7 @@ dependencies = [
 
 [[package]]
 name = "rivet-windows"
-version = "1.0.0"
+version = "1.0.1"
 dependencies = [
  "rivet-events",
  "rivet-policy",

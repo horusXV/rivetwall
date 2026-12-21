@@ -93,7 +93,7 @@ pub fn compile_live(
     }
     let is_valid_entry = |entry: &str| {
         if entry.eq_ignore_ascii_case("System")
-            || entry.starts_with("S-1-15-2-")
+            || entry.to_ascii_uppercase().starts_with("S-1-15-2-")
             || entry.contains(['\\', '/', ':'])
         {
             true
@@ -108,6 +108,7 @@ pub fn compile_live(
             ok
         }
     };
+    resolved.app_zones.retain(|a, _| is_valid_entry(a));
     resolved.allowed_apps.retain(|a| is_valid_entry(a));
     resolved
         .allowed_services

@@ -20,6 +20,8 @@ fn default_true() -> bool {
 #[derive(Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize, Debug)]
 #[serde(deny_unknown_fields)]
 pub struct Document {
+    #[serde(default, skip_serializing_if = "rivet_policy::AppZones::is_empty")]
+    pub app_zones: rivet_policy::AppZones,
     pub apps: Vec<String>,
     #[serde(default)]
     pub added: std::collections::BTreeMap<String, u64>,
@@ -112,6 +114,13 @@ impl Document {
                 return Err("Некорректный путь или повтор приложения".into());
             }
         }
+        if self
+            .app_zones
+            .iter()
+            .any(|(path, zones)| !paths.contains(path) || zones.is_empty())
+        {
+            return Err("Неизвестное приложение или пустой набор зон".into());
+        }
         for r in &self.rules {
             validate_rule(r, &paths)?
         }
@@ -136,6 +145,7 @@ impl Model {
         rules.extend(p.disabled);
 
         let doc = Document {
+            app_zones: p.policy.app_zones.clone(),
             apps: p.apps,
             added: p.added,
             rules,
@@ -231,6 +241,36 @@ impl Model {
         self.saved = self.doc.clone();
         Ok(())
     }
+    pub fn set_app_zone(
+        &mut self,
+        path: &str,
+        zone: rivet_policy::NetworkZone,
+        action: rivet_policy::Action,
+    ) -> Result<usize, String> {
+        let i = self.add_app(path)?;
+        self.doc
+            .app_zones
+            .entry(path.to_ascii_lowercase())
+            .or_default()
+            .insert(zone, action);
+        self.rebuild();
+        Ok(i)
+    }
+
+    pub fn set_app_access(&mut self, i: usize, allowed: bool) -> bool {
+        let Some(path) = self.doc.apps.get(i) else {
+            return false;
+        };
+        let cleared = self
+            .doc
+            .app_zones
+            .remove(&path.to_ascii_lowercase())
+            .is_some();
+        let changed = self.doc.flags[i] != allowed || cleared;
+        self.doc.flags[i] = allowed;
+        changed
+    }
+
     pub fn add_app(&mut self, path: &str) -> Result<usize, String> {
         if !valid_path(path) {
             return Err("Некорректный путь программы".into());
@@ -364,6 +404,7 @@ impl Model {
             return Err("Системный процесс защищён от удаления".into());
         }
         self.doc.added.remove(&path);
+        self.doc.app_zones.remove(&path.to_ascii_lowercase());
         self.doc.apps.remove(index);
         self.doc.flags.remove(index);
         // Remove rules exclusively targeting the deleted app; unlink from multi-app rules.
@@ -557,6 +598,7 @@ impl Model {
 
     pub fn rebuild(&mut self) {
         let (apps, rules) = self.doc.flags.split_at(self.doc.apps.len());
+        self.policy.app_zones = self.doc.app_zones.clone();
         self.policy.allowed_apps = self
             .doc
             .apps

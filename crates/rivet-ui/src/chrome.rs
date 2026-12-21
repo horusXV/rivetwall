@@ -39,7 +39,7 @@ impl Desktop {
         let log_count = self.log_entries.len();
         let packet_count = self.packet_entries.len();
 
-        let allowed_apps = self.model.policy.allowed_apps.len();
+        let allowed_apps = self.model.policy.allowed_app_count();
 
         let brand = div()
             .flex()

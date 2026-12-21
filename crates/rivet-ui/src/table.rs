@@ -11,6 +11,7 @@ use theme::{
 pub(super) enum AppFilter {
     All,
     Allowed,
+    BlockedZones,
     ByRules,
     Missing,
     Default,
@@ -35,9 +36,68 @@ fn access_label(on: bool, active: usize) -> &'static str {
     }
 }
 
-fn access_cell(on: bool, active: usize, p: Palette) -> gpui::Div {
+fn zone_label(zones: &rivet_policy::ZoneAccess, action: Action, on: bool) -> String {
+    use rivet_policy::NetworkZone::*;
+    let parts: Vec<_> = zones
+        .iter()
+        .filter(|(_, a)| **a == action)
+        .map(|(z, _)| match z {
+            Loopback => "localhost",
+            Lan => "LAN",
+            LinkLocal => "Link-Local",
+            Cgnat => "VPN",
+            Wan => "WAN",
+        })
+        .collect();
+    let prefix = match action {
+        Action::Block => "Запрет: ",
+        Action::Allow if !on && parts.len() == 1 => "Только ",
+        _ => "",
+    };
+    format!("{prefix}{}", parts.join(", "))
+}
+
+fn access_cell(
+    on: bool,
+    active: usize,
+    zones: Option<&rivet_policy::ZoneAccess>,
+    p: Palette,
+) -> gpui::Div {
+    if let Some(zones) = zones {
+        let mut row = div()
+            .min_w(px(132.))
+            .flex()
+            .gap_1()
+            .items_center()
+            .flex_shrink_0()
+            .text_size(px(11.));
+        if on {
+            row = row.child(status_badge(
+                "Все сети",
+                p.green,
+                p.green_soft,
+                p.green_border,
+            ))
+        } else if zones.values().any(|a| *a == Action::Allow) {
+            row = row.child(status_badge(
+                zone_label(zones, Action::Allow, on),
+                p.green,
+                p.green_soft,
+                p.green_border,
+            ));
+        }
+        if zones.values().any(|a| *a == Action::Block) {
+            row = row.child(status_badge(
+                zone_label(zones, Action::Block, on),
+                p.red,
+                p.red_soft,
+                p.red_border,
+            ));
+        }
+        return row;
+    }
     let label = access_label(on, active);
-    let box_el = div().w(px(116.)).flex().items_center().flex_shrink_0();
+    let box_el = div().w(px(132.)).flex().items_center().flex_shrink_0();
     if on {
         box_el.child(status_badge(label, p.green, p.green_soft, p.green_border))
     } else if active > 0 {
@@ -119,6 +179,7 @@ impl Desktop {
         if let Some(flag) = self.model.doc.flags.get_mut(i) {
             *flag = value;
             if i < self.model.doc.apps.len() {
+                self.model.set_app_access(i, value);
                 self.current = i
             } else {
                 self.selected_rule = Some(i)
@@ -178,8 +239,7 @@ impl Desktop {
         }
         let mut changed = 0usize;
         for i in &indices {
-            if self.model.doc.flags[*i] != allowed {
-                self.model.doc.flags[*i] = allowed;
+            if self.model.set_app_access(*i, allowed) {
                 changed += 1;
             }
         }
@@ -382,15 +442,24 @@ impl Desktop {
             !apps && !q.is_empty() && self.model.doc.apps.iter().any(|a| a.to_lowercase() == q);
         let mut groups = [Vec::new(), Vec::new()];
         for i in indices {
-            let on = self.model.doc.flags[i];
+            let mut on = self.model.doc.flags[i];
             if apps {
+                let zones = self
+                    .model
+                    .doc
+                    .app_zones
+                    .get(&self.model.doc.apps[i].to_ascii_lowercase());
+                on |= zones.is_some_and(|zs| zs.values().any(|a| *a == Action::Allow));
                 let active = self.rule_counts(i).1;
                 let keep = match self.app_filter {
                     AppFilter::All => true,
                     AppFilter::Missing => self.missing.contains(&self.model.doc.apps[i]),
                     AppFilter::Allowed => on,
+                    AppFilter::BlockedZones => {
+                        zones.is_some_and(|zs| zs.values().any(|a| *a == Action::Block))
+                    }
                     AppFilter::ByRules => !on && active > 0,
-                    AppFilter::Default => !on && active == 0,
+                    AppFilter::Default => !on && active == 0 && zones.is_none(),
                 };
                 if !keep {
                     continue;
@@ -566,6 +635,12 @@ impl Desktop {
                     && self.selected_rules.is_empty()
                     && self.selected_rule == Some(i))
         };
+        let zones = if apps {
+            doc.app_zones.get(&doc.apps[i].to_ascii_lowercase())
+        } else {
+            None
+        };
+        let partial = !on && zones.is_some_and(|zs| zs.values().any(|a| *a == Action::Allow));
         let rail_color = if apps {
             let path = &doc.apps[i];
             let (_, active) = self.rule_counts(i);
@@ -575,7 +650,7 @@ impl Desktop {
                 Some(p.amber)
             } else if on {
                 Some(p.green)
-            } else if active > 0 {
+            } else if partial || active > 0 {
                 Some(p.accent)
             } else {
                 None
@@ -611,6 +686,7 @@ impl Desktop {
             )
             .child(
                 toggle_switch(("sw", i), on, p)
+                    .when(partial, |el| el.justify_center().bg(rgb(p.accent)))
                     .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| cx.stop_propagation())
                     .on_click(cx.listener(move |this, _, _, cx| {
                         cx.stop_propagation();
@@ -698,7 +774,7 @@ impl Desktop {
                 })
                 .when(self.settings.columns.apps_rules, |row| row.child(count))
                 .when(self.settings.columns.apps_access, |row| {
-                    row.child(access_cell(on, active, p))
+                    row.child(access_cell(on, active, zones, p))
                 });
         } else {
             let r = &doc.rules[i - doc.apps.len()];
@@ -1313,6 +1389,7 @@ impl Desktop {
                         for (zi, (label, zone)) in [
                             ("Интернет", NetworkZone::Wan),
                             ("LAN", NetworkZone::Lan),
+                            ("Link-Local", NetworkZone::LinkLocal),
                             ("Localhost", NetworkZone::Loopback),
                             ("VPN", NetworkZone::Cgnat),
                         ]
@@ -1320,30 +1397,48 @@ impl Desktop {
                         .enumerate()
                         {
                             let app_path = path.clone();
+                            let state = self
+                                .model
+                                .doc
+                                .app_zones
+                                .get(&id_key)
+                                .and_then(|zs| zs.get(&zone))
+                                .copied();
                             zone_btns = zone_btns.child(
                                 btn_soft(("insp-zone", zi), label, None, p)
+                                    .when(state == Some(Action::Allow), |b| {
+                                        b.bg(rgb(p.green_soft)).text_color(rgb(p.green))
+                                    })
+                                    .when(state == Some(Action::Block), |b| {
+                                        b.bg(rgb(p.red_soft)).text_color(rgb(p.red))
+                                    })
                                     .h(px(24.))
                                     .px_2()
                                     .text_size(px(11.5))
                                     .on_click(cx.listener(move |d, _, _, cx| {
-                                        let rule = rivet_policy::Rule {
-                                            name: format!("{} · {label}", basename(&app_path)),
-                                            apps: vec![app_path.clone()],
-                                            remote: vec![rivet_policy::Endpoint::default()],
-                                            action: Action::Allow,
-                                            protocol: None,
-                                            direction: Direction::Both,
-                                            zone: Some(zone),
-                                            ..rivet_policy::Rule::default_empty()
-                                        };
-                                        match d.model.put_rule(None, rule) {
-                                            Ok(_) => {
-                                                d.notice = format!(
-                                                    "Добавлено правило зоны ({label}) · сохраните профиль"
-                                                );
+                                        let key = app_path.to_ascii_lowercase();
+                                        if state == Some(Action::Block) {
+                                            if let Some(zs) = d.model.doc.app_zones.get_mut(&key) {
+                                                zs.remove(&zone);
+                                                if zs.is_empty() {
+                                                    d.model.doc.app_zones.remove(&key);
+                                                }
                                             }
-                                            Err(e) => d.notice = e,
+                                            d.model.rebuild();
+                                        } else if let Err(err) = d.model.set_app_zone(
+                                            &app_path,
+                                            zone,
+                                            if state.is_some() || on {
+                                                Action::Block
+                                            } else {
+                                                Action::Allow
+                                            },
+                                        ) {
+                                            d.notice = err;
+                                            cx.notify();
+                                            return;
                                         }
+                                        d.notice = format!("{label} · сохраните изменения");
                                         cx.notify();
                                     })),
                             );
@@ -1359,7 +1454,7 @@ impl Desktop {
                                 div()
                                     .text_size(px(11.))
                                     .text_color(rgb(p.text_muted))
-                                    .child("Разрешить только зону"),
+                                    .child("Зоны · разрешить → запретить → сбросить"),
                             )
                             .child(zone_btns)
                     })
@@ -1728,6 +1823,7 @@ impl Desktop {
             for (idx, (f, label)) in [
                 (AppFilter::All, "Все"),
                 (AppFilter::Allowed, "Разрешены"),
+                (AppFilter::BlockedZones, "Запреты зон"),
                 (AppFilter::ByRules, "По правилам"),
                 (AppFilter::Default, "По умолчанию"),
                 (AppFilter::Missing, "Нет файла"),
@@ -2384,4 +2480,15 @@ mod tests {
         assert_eq!(super::access_label(false, 1), "По правилам");
         assert_eq!(super::access_label(true, 1), "Разрешено");
     }
+}
+
+#[test]
+fn zone_labels_accumulate_without_claiming_full_access() {
+    use rivet_policy::NetworkZone::*;
+    let mut zones = rivet_policy::ZoneAccess::from([(Loopback, Action::Allow)]);
+    assert_eq!(zone_label(&zones, Action::Allow, false), "Только localhost");
+    zones.insert(Wan, Action::Allow);
+    zones.insert(Lan, Action::Block);
+    assert_eq!(zone_label(&zones, Action::Allow, false), "localhost, WAN");
+    assert_eq!(zone_label(&zones, Action::Block, false), "Запрет: LAN");
 }

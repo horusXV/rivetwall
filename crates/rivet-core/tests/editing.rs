@@ -195,3 +195,54 @@ fn two_editors_keep_their_unsaved_work() {
     assert_eq!(decision(&right), Action::Block);
     assert_eq!(db.list().unwrap().len(), 1)
 }
+
+#[test]
+fn zone_decisions_survive_storage_and_export_without_rules() {
+    use rivet_policy::NetworkZone::*;
+    let mut m = model();
+    let path = r"C:\Tools\Chat.exe";
+    let rules = m.doc.rules.clone();
+    let count = m.doc.apps.len();
+    let i = m.set_app_zone(path, Loopback, Action::Allow).unwrap();
+    let db = db();
+    m.save(&db).unwrap();
+    let before = m.doc.clone();
+    assert_eq!(
+        m.set_app_zone(&path.to_ascii_lowercase(), Wan, Action::Allow)
+            .unwrap(),
+        i
+    );
+    assert_eq!(rivet_core::diff_documents(&before, &m.doc).apps_toggled, 1);
+    m.set_app_zone(path, Lan, Action::Block).unwrap();
+    m.save(&db).unwrap();
+    assert_eq!(m.doc.apps.len(), count + 1);
+    assert_eq!(m.doc.rules, rules);
+    assert!(!m.doc.flags[i]);
+    let mut restored = model();
+    restored.load_head(&db).unwrap();
+    assert_eq!(restored.doc, m.doc);
+    let backup = Model::from_backup(&m.backup().unwrap()).unwrap();
+    assert_eq!(backup.policy.app_zones, m.policy.app_zones);
+    let xml = rivet_import::export_xml(&m.to_profile());
+    let imported = rivet_import::parse(xml.as_bytes()).unwrap();
+    assert_eq!(imported.policy.app_zones, m.policy.app_zones);
+    m.remove_app(i).unwrap();
+    assert!(m.policy.app_zones.is_empty());
+}
+
+#[test]
+fn full_access_clears_previous_zone_exceptions() {
+    use rivet_policy::NetworkZone::*;
+    let mut m = model();
+    let path = r"C:\Tools\Chat.exe";
+    let i = m.set_app_zone(path, Wan, Action::Allow).unwrap();
+    m.set_app_zone(path, Wan, Action::Block).unwrap();
+    assert_eq!(
+        m.policy.app_zones[&path.to_ascii_lowercase()][&Wan],
+        Action::Block
+    );
+    assert!(m.set_app_access(i, true));
+    m.rebuild();
+    assert!(m.policy.app_zones.is_empty());
+    assert!(m.policy.allowed_apps.iter().any(|a| a == path));
+}

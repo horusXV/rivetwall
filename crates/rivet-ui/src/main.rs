@@ -183,7 +183,6 @@ struct Desktop {
     confirm_clear: bool,
     alerts: Vec<rivet_events::AggregatedEvent>,
     muted_alerts: std::collections::HashMap<String, std::time::Instant>,
-    main_window: gpui::AnyWindowHandle,
     notify_window: Option<gpui::WindowHandle<notify_window::NotifyPopup>>,
     notify_opening: bool,
     editor: Option<editor::Editor>,
@@ -247,7 +246,7 @@ impl Desktop {
                 }
             } else if !self.notify_opening {
                 self.notify_opening = true;
-                let task = notify_window::NotifyPopup::open(cx.entity(), self.main_window, cx);
+                let task = notify_window::NotifyPopup::open(cx.entity(), cx);
                 cx.spawn(async move |this, cx| {
                     let handle = task.await.ok();
                     let _ = this.update(cx, |d, cx| {
@@ -401,6 +400,12 @@ impl Desktop {
                                                 e.action == Action::Block
                                                     && e.last_seen_ms >= session_start
                                                     && !muted.contains_key(&key)
+                                                    && !log_view::zone_denied(
+                                                        this.applied
+                                                            .as_ref()
+                                                            .unwrap_or(&this.model.policy),
+                                                        e,
+                                                    )
                                             })
                                             .cloned()
                                             .collect();
@@ -1485,7 +1490,6 @@ fn main() -> Result<(), String> {
                     } else {
                         None
                     };
-                    let main_window = window.window_handle();
                     let dedup_ms = settings.log_dedup_secs.clamp(1, 10) * 1_000;
                     let view = cx.new(|cx| {
                         cx.observe(&target, |_, _, cx| cx.notify()).detach();
@@ -1545,7 +1549,6 @@ fn main() -> Result<(), String> {
                             missing: Default::default(),
                             alerts: vec![],
                             muted_alerts: std::collections::HashMap::new(),
-                            main_window,
                             notify_window: None,
                             notify_opening: false,
                             editor: None,
