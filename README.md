@@ -2,9 +2,20 @@
 
 Современный файрвол для Windows на базе **Windows Filtering Platform (WFP)**, написанный на **Rust** с интерфейсом на **GPUI**.
 
-<p align="center">
-  <img src="images/rivetwall.png" alt="Rivetwall" />
-</p>
+![Правила Rivetwall и параметры выбранного правила DNS](images/rivetwall-rules.png)
+
+<details>
+<summary>Редактор правила и настройки</summary>
+
+### Редактор правила
+
+![Настройка HTTPS для одного приложения и адреса](images/rivetwall-editor.png)
+
+### Настройки в светлой теме
+
+![Профиль, режим сети, оформление и акцентный цвет](images/rivetwall-settings.png)
+
+</details>
 
 ## Возможности
 
