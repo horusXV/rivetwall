@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<root type="3" version="6">
+  <apps>
+    <item path="C:\Demo\Client.exe" />
+    <item path="C:\Demo\Browser.exe" is_enabled="true" />
+  </apps>
+  <rules_custom>
+    <item name="HTTPS к серверу" apps="C:\Demo\Client.exe" rule="192.168.1.10:443" protocol="6" is_enabled="true" />
+    <item name="Запрет гостевой сети" rule="192.168.50.0/24" is_block="true" is_enabled="true" />
+    <item name="Тестовое исключение" apps="C:\Demo\Client.exe" rule="80" />
+  </rules_custom>
+  <rules_config />
+</root>

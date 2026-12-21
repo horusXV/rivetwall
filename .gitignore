@@ -39,3 +39,10 @@ desktop.ini
 *.tlog
 
 *PVS-Studio*
+
+/target/
+/dist/
+.agents/
+AGENTS.md
+skills-lock.json
+images/Gemini_Generated_Image_*.png

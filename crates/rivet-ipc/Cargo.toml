@@ -1,0 +1,12 @@
+[package]
+name = "rivet-ipc"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+rivet-events = {path="../rivet-events"}
+rivet-policy = { path = "../rivet-policy" }
+rivet-wfp = { path = "../rivet-wfp" }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"

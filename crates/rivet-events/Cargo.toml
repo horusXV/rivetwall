@@ -1,0 +1,9 @@
+[package]
+name = "rivet-events"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+rivet-policy = { path = "../rivet-policy" }
+serde = { version = "1", features = ["derive"] }

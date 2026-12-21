@@ -1,0 +1,14 @@
+[package]
+name = "rivet-cli"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+clap = { version = "4", features = ["derive"] }
+rivet-policy = { path = "../rivet-policy" }
+rivet-import = { path = "../rivet-import" }
+rivet-windows = { path = "../rivet-windows" }
+rivet-core = { path = "../rivet-core" }
+rivet-wfp = { path = "../rivet-wfp" }
+rivet-ipc = { path = "../rivet-ipc" }

@@ -1,0 +1,2237 @@
+//! Live WFP packet event log and anti-spam blocked toast (100% Dark & Light theme aware).
+use super::*;
+use gpui_component::menu::ContextMenuExt;
+use gpui_component::{button::Button, menu::DropdownMenu};
+use menus::{command, copy};
+use theme::{btn_ghost, btn_soft, count_pill, icon, status_badge};
+
+use rivet_events::AggregatedEvent as Event;
+use rivet_policy::Rule;
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum LogSort {
+    Time,
+    App,
+    Proto,
+    Remote,
+    Count,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum PacketSort {
+    Time,
+    App,
+    Proto,
+    Remote,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum PacketFilter {
+    All,
+    Tcp,
+    Udp,
+    Out,
+    In,
+    Wan,
+    Local,
+}
+
+impl PacketFilter {
+    fn matches(self, e: &rivet_events::RawNetEvent) -> bool {
+        let zone = rivet_policy::zone::NetworkZone::classify(e.remote.ip());
+        match self {
+            Self::All => true,
+            Self::Tcp => e.protocol == 6,
+            Self::Udp => e.protocol == 17,
+            Self::Out => e.direction == Direction::Out,
+            Self::In => e.direction == Direction::In,
+            Self::Wan => zone == rivet_policy::zone::NetworkZone::Wan,
+            Self::Local => zone != rivet_policy::zone::NetworkZone::Wan,
+        }
+    }
+}
+
+fn clock_ms(ms: u64) -> String {
+    let sec = ms / 1000;
+    format!(
+        "{:02}:{:02}:{:02}.{:03}",
+        sec / 3600 % 24,
+        sec / 60 % 60,
+        sec % 60,
+        ms % 1000
+    )
+}
+
+fn packet_source(e: &rivet_events::RawNetEvent) -> String {
+    e.source_label
+        .clone()
+        .unwrap_or_else(|| format!("Фильтр #{}", e.filter_id))
+}
+
+fn matches_packet(e: &rivet_events::RawNetEvent, q: &str) -> bool {
+    if q.is_empty() {
+        return true;
+    }
+    let src = packet_source(e);
+    let zone = rivet_policy::zone::NetworkZone::classify(e.remote.ip());
+    let local_str = e
+        .local_addr
+        .map(|a| a.to_string())
+        .unwrap_or_else(|| format!(":{}", e.local_port));
+    let searchable = format!(
+        "{} {} {} {} {} {} {} #{} {}",
+        e.app.as_deref().unwrap_or(""),
+        local_str,
+        e.remote,
+        src,
+        protocol(e.protocol),
+        direction(e.direction),
+        zone.label(),
+        e.filter_id,
+        clock_ms(e.timestamp_ms)
+    )
+    .to_lowercase();
+    q.split_whitespace().all(|term| match term.split_once(':') {
+        Some(("port", p)) => {
+            p.parse::<u16>() == Ok(e.remote.port()) || p.parse::<u16>() == Ok(e.local_port)
+        }
+        Some(("filter", id)) => id.parse::<u64>() == Ok(e.filter_id),
+        Some(("dir", d)) => matches!(
+            (d, e.direction),
+            ("in", Direction::In) | ("out", Direction::Out)
+        ),
+        Some(("app", s)) => e.app.as_ref().is_some_and(|a| a.to_lowercase().contains(s)),
+        Some(("source", s)) => src.to_lowercase().contains(s),
+        Some(("zone", s)) => zone.label().to_lowercase().contains(s),
+        Some(("proto", s)) => {
+            protocol(e.protocol).eq_ignore_ascii_case(s) || s.parse::<u8>() == Ok(e.protocol)
+        }
+        _ => searchable.contains(term),
+    })
+}
+
+fn raw_to_agg(e: &rivet_events::RawNetEvent) -> Event {
+    Event {
+        first_seen_ms: e.timestamp_ms,
+        last_seen_ms: e.timestamp_ms,
+        count: 1,
+        app: e.app.clone(),
+        direction: e.direction,
+        protocol: e.protocol,
+        local_addr: e.local_addr,
+        remote: e.remote,
+        action: e.action,
+        filter_id: e.filter_id,
+        layer_id: e.layer_id,
+        source_label: packet_source(e),
+        unknown_filter: e.source_label.is_none(),
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum LogFilter {
+    All,
+    Tcp,
+    Udp,
+    Out,
+    In,
+}
+
+impl LogFilter {
+    fn matches(self, e: &Event) -> bool {
+        match self {
+            Self::All => true,
+            Self::Tcp => e.protocol == 6,
+            Self::Udp => e.protocol == 17,
+            Self::Out => e.direction == Direction::Out,
+            Self::In => e.direction == Direction::In,
+        }
+    }
+}
+
+fn clock(ms: u64) -> String {
+    let sec = ms / 1000;
+    format!(
+        "{:02}:{:02}:{:02}",
+        sec / 3600 % 24,
+        sec / 60 % 60,
+        sec % 60
+    )
+}
+
+fn protocol(n: u8) -> String {
+    match n {
+        6 => "TCP".into(),
+        17 => "UDP".into(),
+        1 => "ICMP".into(),
+        58 => "ICMPv6".into(),
+        0 => "—".into(),
+        _ => n.to_string(),
+    }
+}
+
+fn direction(d: Direction) -> &'static str {
+    match d {
+        Direction::Out => "Исход.",
+        Direction::In => "Вход.",
+        Direction::Both => "Оба",
+    }
+}
+
+fn matches_event(e: &Event, q: &str) -> bool {
+    if q.is_empty() {
+        return true;
+    }
+    let searchable = format!(
+        "{} {} {} {} {} {} #{} {}",
+        e.app.as_deref().unwrap_or(""),
+        e.remote,
+        e.source_label,
+        e.protocol,
+        protocol(e.protocol),
+        direction(e.direction),
+        e.filter_id,
+        clock(e.last_seen_ms)
+    )
+    .to_lowercase();
+    q.split_whitespace().all(|term| match term.split_once(':') {
+        Some(("port", p)) => p.parse::<u16>() == Ok(e.remote.port()),
+        Some(("filter", id)) => id.parse::<u64>() == Ok(e.filter_id),
+        Some(("dir", d)) => matches!(
+            (d, e.direction),
+            ("in", Direction::In) | ("out", Direction::Out)
+        ),
+        Some(("app", s)) => e.app.as_ref().is_some_and(|a| a.to_lowercase().contains(s)),
+        Some(("source", s)) => e.source_label.to_lowercase().contains(s),
+        Some(("proto", s)) => {
+            protocol(e.protocol).eq_ignore_ascii_case(s) || s.parse::<u8>() == Ok(e.protocol)
+        }
+        _ => searchable.contains(term),
+    })
+}
+
+pub(super) fn event_path(e: &Event) -> Option<&str> {
+    e.app.as_deref().filter(|s| {
+        std::path::Path::new(s).is_absolute()
+            && !s.contains(['*', '?', '|', '\0'])
+            && !s.starts_with(r"\\")
+    })
+}
+
+/// Target that can be permanently allowed in the profile (EXE path, `System`, UWP SID, or service name).
+pub(super) fn allow_target(e: &Event) -> Option<&str> {
+    if let Some(p) = event_path(e) {
+        return Some(p);
+    }
+    let s = e.app.as_deref()?;
+    if s.eq_ignore_ascii_case("System") {
+        return Some("System");
+    }
+    if s.starts_with("S-1-15-2-")
+        && s.bytes()
+            .all(|b| b.is_ascii_digit() || b == b'S' || b == b'-')
+    {
+        return Some(s);
+    }
+    if !s.is_empty()
+        && !s.contains(['\\', '/', ':', '%', '*', '?', '|', ' ', '\0'])
+        && !s.starts_with("PID ")
+    {
+        return Some(s);
+    }
+    None
+}
+
+pub(super) fn can_check(e: &Event) -> bool {
+    matches!(e.protocol, 6 | 17)
+        && e.remote.port() != 0
+        && !e.remote.ip().is_unspecified()
+        && e.direction != Direction::Both
+        && event_path(e).is_some()
+}
+
+/// Any TCP/UDP event with a valid remote endpoint can produce an exact rule (scoped to app or IP/port).
+pub(super) fn can_create_rule(e: &Event) -> bool {
+    matches!(e.protocol, 6 | 17)
+        && e.remote.port() != 0
+        && !e.remote.ip().is_unspecified()
+        && e.direction != Direction::Both
+}
+
+fn event_rule(e: &Event) -> Option<Rule> {
+    if !can_check(e) {
+        return None;
+    }
+    let path = event_path(e)?;
+    Some(Rule {
+        name: format!("{} · {} {}", basename(path), protocol(e.protocol), e.remote),
+        apps: vec![path.to_owned()],
+        remote: rivet_core::parse_remote(&e.remote.to_string()).ok()?,
+        action: Action::Block,
+        protocol: Some(e.protocol),
+        direction: e.direction,
+        ..Rule::default_empty()
+    })
+}
+
+fn alert_rule(e: &Event) -> Option<Rule> {
+    if !can_create_rule(e) {
+        return None;
+    }
+    let target = allow_target(e);
+    let name = match target {
+        Some(t) => format!("{} · {} {}", basename(t), protocol(e.protocol), e.remote),
+        None => format!("{} {}", protocol(e.protocol), e.remote),
+    };
+    Some(Rule {
+        name,
+        apps: target.map(|t| vec![t.to_owned()]).unwrap_or_default(),
+        remote: rivet_core::parse_remote(&e.remote.to_string()).ok()?,
+        action: Action::Allow,
+        protocol: Some(e.protocol),
+        direction: e.direction,
+        ..Rule::default_empty()
+    })
+}
+
+fn empty_message(
+    filtered: bool,
+    logging: bool,
+    protection: Option<bool>,
+    active_sub: bool,
+) -> (&'static str, &'static str) {
+    if filtered {
+        (
+            "Совпадений нет",
+            "Измените запрос или очистите поиск клавишей Esc.",
+        )
+    } else if !logging {
+        (
+            "Журнал выключен",
+            "В настройках включите запись событий в журнал.",
+        )
+    } else if protection.is_none() {
+        (
+            "Статус защиты неизвестен",
+            "Windows не предоставила доступ к WFP. Проверьте права администратора.",
+        )
+    } else if protection == Some(false) {
+        (
+            "Защита не активна",
+            "Для сбора блокировок WFP включите защиту с правами администратора.",
+        )
+    } else if !active_sub {
+        (
+            "Не удалось подключиться к WFP",
+            "Проверьте права администратора и обновите состояние защиты.",
+        )
+    } else {
+        (
+            "Ожидание блокировок",
+            "Здесь появятся отклонённые подключения. Повторные попытки объединяются за 3 секунды.",
+        )
+    }
+}
+
+pub(super) fn alert_zone_key(app: Option<&str>, ip: std::net::IpAddr) -> String {
+    let base = app
+        .filter(|s| !s.is_empty())
+        .unwrap_or("system-unresolved")
+        .to_ascii_lowercase();
+    let z = match rivet_policy::zone::NetworkZone::classify(ip) {
+        rivet_policy::zone::NetworkZone::Loopback => "lo",
+        rivet_policy::zone::NetworkZone::Lan | rivet_policy::zone::NetworkZone::LinkLocal => "lan",
+        rivet_policy::zone::NetworkZone::Cgnat => "vpn",
+        rivet_policy::zone::NetworkZone::Wan => "wan",
+    };
+    format!("{base}#{z}")
+}
+
+impl Desktop {
+    fn check_event(&mut self, e: &Event, w: &mut Window, cx: &mut Context<Self>) {
+        if !can_check(e) {
+            return;
+        }
+        self.clear_search(w, cx);
+        self.switch(Tab::Test);
+        self.inspect_flow = e.app.clone().map(|app| (app, e.remote));
+        self.test_app = None;
+        self.udp = e.protocol == 17;
+        self.inbound = e.direction == Direction::In;
+        cx.notify();
+    }
+
+    pub(super) fn edit_event(&mut self, e: &Event, w: &mut Window, cx: &mut Context<Self>) {
+        if let Some(rule) = event_rule(e) {
+            self.open_editor(None, rule, w, cx);
+        }
+    }
+
+    pub(super) fn edit_alert_rule(&mut self, e: &Event, w: &mut Window, cx: &mut Context<Self>) {
+        if let Some(rule) = alert_rule(e) {
+            self.open_editor(None, rule, w, cx);
+        }
+    }
+
+    pub(super) fn allow_app_from_alert(&mut self, path: &str, cx: &mut Context<Self>) {
+        let base = path.to_ascii_lowercase();
+        let until = std::time::Instant::now()
+            + std::time::Duration::from_secs(self.settings.notify_mute_secs.clamp(5, 300));
+        for z in ["lo", "lan", "vpn", "wan"] {
+            self.muted_alerts.insert(format!("{base}#{z}"), until);
+        }
+        self.alerts.retain(|e| {
+            !e.app
+                .as_deref()
+                .is_some_and(|a| a.eq_ignore_ascii_case(path))
+        });
+        match self.model.add_app(path) {
+            Ok(idx) => {
+                self.toggle(idx, true);
+                if let Err(e) = self.save() {
+                    self.notice = format!("Разрешено в черновике · {e}");
+                }
+            }
+            Err(e) => self.notice = e,
+        }
+        self.sync_notify_window(cx);
+        cx.notify();
+    }
+
+    /// Creates and immediately applies a zone-scoped Allow rule (Localhost / LAN / VPN / WAN)
+    /// without granting unrestricted access to other network zones.
+    pub(super) fn allow_zone_from_alert(&mut self, e: &Event, cx: &mut Context<Self>) {
+        let Some(target) = allow_target(e).map(str::to_owned) else {
+            return;
+        };
+        let zone = rivet_policy::zone::NetworkZone::classify(e.remote.ip());
+        let zone_short = match zone {
+            rivet_policy::zone::NetworkZone::Loopback => "Localhost",
+            rivet_policy::zone::NetworkZone::Lan => "Локальная сеть (LAN)",
+            rivet_policy::zone::NetworkZone::LinkLocal => "Link-Local",
+            rivet_policy::zone::NetworkZone::Cgnat => "Mesh-VPN (CGNAT)",
+            rivet_policy::zone::NetworkZone::Wan => "Интернет (WAN)",
+        };
+        let key = alert_zone_key(e.app.as_deref(), e.remote.ip());
+        self.muted_alerts.insert(
+            key.clone(),
+            std::time::Instant::now()
+                + std::time::Duration::from_secs(self.settings.notify_mute_secs.clamp(5, 300)),
+        );
+        self.alerts
+            .retain(|ev| alert_zone_key(ev.app.as_deref(), ev.remote.ip()) != key);
+
+        // Ensure the app is listed in the profile (without turning on unrestricted full access).
+        let _ = self.model.add_app(&target);
+
+        let name = format!("{} · {zone_short}", basename(&target));
+        let rule = Rule {
+            name: name.clone(),
+            apps: vec![target],
+            remote: vec![rivet_policy::Endpoint::default()],
+            action: Action::Allow,
+            protocol: None,
+            direction: Direction::Both,
+            zone: Some(zone),
+            ..Rule::default_empty()
+        };
+        match self.model.put_rule(None, rule) {
+            Ok(_) => {
+                if let Err(err) = self.save() {
+                    self.notice = format!("Правило зоны добавлено в черновик · {err}");
+                } else {
+                    self.notice = format!("Разрешено: {name}");
+                }
+            }
+            Err(err) => self.notice = err,
+        }
+        self.sync_notify_window(cx);
+        cx.notify();
+    }
+
+    /// Creates and immediately applies a scoped Allow rule (either port-only or exact IP:port).
+    pub(super) fn allow_scoped_rule_from_alert(
+        &mut self,
+        e: &Event,
+        port_only: bool,
+        cx: &mut Context<Self>,
+    ) {
+        if !can_create_rule(e) {
+            return;
+        }
+        let target = allow_target(e);
+        let remote_spec = if port_only {
+            format!(":{}", e.remote.port())
+        } else {
+            e.remote.to_string()
+        };
+        let Ok(remote) = rivet_core::parse_remote(&remote_spec) else {
+            self.notice = format!("Не удалось разобрать адрес {remote_spec}");
+            cx.notify();
+            return;
+        };
+        let proto = protocol(e.protocol);
+        let name = match target {
+            Some(t) if port_only => format!("{} · {} :{}", basename(t), proto, e.remote.port()),
+            Some(t) => format!("{} · {} {}", basename(t), proto, e.remote),
+            None if port_only => format!("{proto} :{}", e.remote.port()),
+            None => format!("{proto} {}", e.remote),
+        };
+        let rule = Rule {
+            name: name.clone(),
+            apps: target.map(|t| vec![t.to_owned()]).unwrap_or_default(),
+            remote,
+            action: Action::Allow,
+            protocol: Some(e.protocol),
+            direction: e.direction,
+            ..Rule::default_empty()
+        };
+
+        let key = alert_zone_key(e.app.as_deref(), e.remote.ip());
+        self.muted_alerts.insert(
+            key.clone(),
+            std::time::Instant::now()
+                + std::time::Duration::from_secs(self.settings.notify_mute_secs.clamp(5, 300)),
+        );
+        self.alerts
+            .retain(|ev| alert_zone_key(ev.app.as_deref(), ev.remote.ip()) != key);
+
+        match self.model.put_rule(None, rule) {
+            Ok(_) => {
+                if let Err(err) = self.save() {
+                    self.notice = format!("Правило добавлено в черновик · {err}");
+                } else {
+                    self.notice = format!("Разрешено правило: {name}");
+                }
+            }
+            Err(err) => self.notice = err,
+        }
+        self.sync_notify_window(cx);
+        cx.notify();
+    }
+
+    pub(super) fn allow_app_timer_from_alert(
+        &mut self,
+        path: &str,
+        minutes: u64,
+        cx: &mut Context<Self>,
+    ) {
+        self.alerts.retain(|e| {
+            !e.app
+                .as_deref()
+                .is_some_and(|a| a.eq_ignore_ascii_case(path))
+        });
+        self.change_timer(path, Some(minutes), cx);
+        self.sync_notify_window(cx);
+        cx.notify();
+    }
+
+    pub(super) fn dismiss_alert_app(
+        &mut self,
+        app: Option<&str>,
+        ip: std::net::IpAddr,
+        cx: &mut Context<Self>,
+    ) {
+        let key = alert_zone_key(app, ip);
+        self.muted_alerts.insert(
+            key.clone(),
+            std::time::Instant::now() + std::time::Duration::from_secs(600),
+        );
+        self.alerts
+            .retain(|e| alert_zone_key(e.app.as_deref(), e.remote.ip()) != key);
+        self.sync_notify_window(cx);
+        cx.notify();
+    }
+
+    pub(super) fn dismiss_all_alerts(&mut self, cx: &mut Context<Self>) {
+        let until = std::time::Instant::now() + std::time::Duration::from_secs(600);
+        for e in &self.alerts {
+            let key = alert_zone_key(e.app.as_deref(), e.remote.ip());
+            self.muted_alerts.insert(key, until);
+        }
+        self.alerts.clear();
+        self.sync_notify_window(cx);
+        cx.notify();
+    }
+
+    pub(super) fn push_test_alert(&mut self, cx: &mut Context<Self>) {
+        let now_ms = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_millis() as u64)
+            .unwrap_or(0);
+        let sys32 = std::env::var_os("SystemRoot")
+            .map(|root| std::path::PathBuf::from(root).join("System32"))
+            .unwrap_or_else(|| std::path::PathBuf::from(r"C:\Windows\System32"));
+        let cmd_path = sys32.join("cmd.exe").to_string_lossy().into_owned();
+        let notepad_path = sys32.join("notepad.exe").to_string_lossy().into_owned();
+        let already_has_cmd = self.alerts.iter().any(|e| {
+            e.app
+                .as_deref()
+                .is_some_and(|a| a.eq_ignore_ascii_case(&cmd_path))
+        });
+        let (sample_app, remote) = if already_has_cmd {
+            (
+                notepad_path,
+                std::net::SocketAddr::from(([8, 8, 8, 8], 443)),
+            )
+        } else {
+            (cmd_path, std::net::SocketAddr::from(([1, 1, 1, 1], 443)))
+        };
+        self.muted_alerts
+            .remove(&alert_zone_key(Some(&sample_app), remote.ip()));
+        self.alerts.push(rivet_events::AggregatedEvent {
+            first_seen_ms: now_ms,
+            last_seen_ms: now_ms,
+            app: Some(sample_app),
+            direction: Direction::Out,
+            protocol: 6,
+            local_addr: None,
+            remote,
+            action: Action::Block,
+            filter_id: 0,
+            layer_id: 48,
+            source_label: r"Rivetwall\BlockOutbound".into(),
+            unknown_filter: false,
+            count: 1,
+        });
+        if self.settings.notification_sound {
+            rivet_windows::sound::play_preview();
+        }
+        self.sync_notify_window(cx);
+        cx.notify();
+    }
+
+    pub(super) fn lookup_log_ip(&mut self, ip: std::net::IpAddr, cx: &mut Context<Self>) {
+        if !self.settings.ipcheck_enabled
+            || rivet_policy::zone::NetworkZone::classify(ip) != rivet_policy::zone::NetworkZone::Wan
+            || self.log_ip_info.contains_key(&ip)
+            || !self.log_ip_pending.insert(ip)
+        {
+            return;
+        }
+        cx.spawn(async move |this, cx| {
+            let info = cx
+                .background_executor()
+                .spawn(async move { rivet_windows::ipcheck::lookup(ip) })
+                .await;
+            let _ = this.update(cx, |d, cx| {
+                d.log_ip_pending.remove(&ip);
+                d.log_ip_info.insert(ip, info);
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    pub(super) fn export_log_csv(&mut self) {
+        let root = std::env::var_os("LOCALAPPDATA")
+            .map(std::path::PathBuf::from)
+            .unwrap_or_else(std::env::temp_dir);
+        let dir = root.join("Rivetwall");
+        if let Err(e) = std::fs::create_dir_all(&dir) {
+            self.notice = format!("Ошибка экспорта журнала: {e}");
+            return;
+        }
+        let path = dir.join("events.csv");
+        let mut csv = String::from(
+            "timestamp_ms,app,direction,protocol,local,remote,action,count,filter_id,layer,source\n",
+        );
+        for ev in &self.log_entries {
+            let app = ev.app.as_deref().unwrap_or("");
+            let local = ev.local_addr.map(|a| a.to_string()).unwrap_or_default();
+            let layer = rivet_events::layer_name(ev.layer_id);
+            csv.push_str(&format!(
+                "{},\"{}\",{:?},{},{},{},{:?},{},{},{},\"{}\"\n",
+                ev.last_seen_ms,
+                app.replace('"', "\"\""),
+                ev.direction,
+                ev.protocol,
+                local,
+                ev.remote,
+                ev.action,
+                ev.count,
+                ev.filter_id,
+                layer,
+                ev.source_label.replace('"', "\"\"")
+            ));
+        }
+        match rivet_import::write_atomic(&path, csv.as_bytes()) {
+            Ok(()) => self.notice = format!("Журнал сохранён: {}", path.display()),
+            Err(e) => self.notice = format!("Ошибка экспорта журнала: {e}"),
+        }
+    }
+
+    pub(super) fn export_log_json(&mut self) {
+        let root = std::env::var_os("LOCALAPPDATA")
+            .map(std::path::PathBuf::from)
+            .unwrap_or_else(std::env::temp_dir);
+        let dir = root.join("Rivetwall");
+        if let Err(e) = std::fs::create_dir_all(&dir) {
+            self.notice = format!("Ошибка экспорта журнала: {e}");
+            return;
+        }
+        let path = dir.join("events.json");
+        match serde_json::to_vec_pretty(&self.log_entries)
+            .map_err(|e| e.to_string())
+            .and_then(|bytes| rivet_import::write_atomic(&path, &bytes))
+        {
+            Ok(()) => self.notice = format!("Журнал JSON сохранён: {}", path.display()),
+            Err(e) => self.notice = format!("Ошибка экспорта журнала: {e}"),
+        }
+    }
+
+    pub(super) fn log_view(&self, q: &str, cx: &mut Context<Self>) -> impl IntoElement {
+        let p = self.palette();
+        let dropped = self
+            .event_sub
+            .as_ref()
+            .map(|s| s.dropped_total())
+            .unwrap_or(0);
+        let active_sub = self.event_sub.is_some();
+
+        let mut log_seg = div()
+            .flex()
+            .items_center()
+            .gap_0p5()
+            .p(px(3.))
+            .rounded_lg()
+            .bg(rgb(p.segment_bg));
+        for (idx, (f, label)) in [
+            (LogFilter::All, "Все"),
+            (LogFilter::Tcp, "TCP"),
+            (LogFilter::Udp, "UDP"),
+            (LogFilter::Out, "Исход."),
+            (LogFilter::In, "Вход."),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            log_seg = log_seg.child(
+                seg_item(("lf", idx), label, self.log_filter == f, p).on_click(cx.listener(
+                    move |this, _, _, cx| {
+                        this.log_filter = f;
+                        cx.notify()
+                    },
+                )),
+            );
+        }
+
+        let file_owner = cx.weak_entity();
+        let file_on = self.settings.file_logging;
+        let count_text = if dropped > 0 {
+            format!("{} · потерь: {dropped}", self.log_entries.len())
+        } else {
+            format!("Записей: {}", self.log_entries.len())
+        };
+        let status_bar = div()
+            .flex()
+            .flex_wrap()
+            .items_center()
+            .gap_2()
+            .gap_y_1p5()
+            .px_5()
+            .py_2p5()
+            .border_b_1()
+            .border_color(rgb(p.border))
+            .flex_shrink_0()
+            .child(log_seg)
+            .child(if self.log_paused {
+                status_badge("На паузе", p.amber, p.amber_soft, p.amber_border)
+            } else if active_sub && self.settings.logging_enabled {
+                status_badge("WFP активен", p.green, p.green_soft, p.green_border)
+            } else if !self.settings.logging_enabled {
+                status_badge("Журнал выкл.", p.amber, p.amber_soft, p.amber_border)
+            } else {
+                status_badge("Нет подписки WFP", p.text_muted, p.surface_alt, p.border)
+            })
+            .child(count_pill(count_text, p.text_secondary, p.surface_alt))
+            .child(div().flex_1().min_w(px(8.)))
+            .child(
+                btn_soft(
+                    "log-pause",
+                    if self.log_paused {
+                        "Продолжить"
+                    } else {
+                        "Пауза"
+                    },
+                    None,
+                    p,
+                )
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.log_paused = !this.log_paused;
+                    cx.notify()
+                })),
+            )
+            .child(
+                btn_ghost("log-clear", "Очистить", Some(I::Trash), p).on_click(cx.listener(
+                    |this, _, _, cx| {
+                        this.event_agg.flush_all();
+                        this.log_selection = None;
+                        this.log_cleared_ms = std::time::SystemTime::now()
+                            .duration_since(std::time::UNIX_EPOCH)
+                            .map_or(0, |t| t.as_millis() as u64);
+                        this.log_entries.clear();
+                        this.alerts.clear();
+                        this.notice = "Журнал очищен".into();
+                        cx.notify()
+                    },
+                )),
+            )
+            .child(
+                Button::new("log-file-menu")
+                    .small()
+                    .label(if file_on {
+                        "Файл · вкл ▾"
+                    } else {
+                        "Файл · выкл ▾"
+                    })
+                    .dropdown_menu(move |mut menu, _, _| {
+                        menu = menu.item(command(
+                            &file_owner,
+                            if file_on {
+                                "Отключить запись в файл"
+                            } else {
+                                "Включить запись в файл"
+                            },
+                            I::FileText,
+                            |d, _, cx| {
+                                d.settings.file_logging = !d.settings.file_logging;
+                                if d.settings.file_logging
+                                    && let Err(e) = runtime::append_events(&[])
+                                {
+                                    d.settings.file_logging = false;
+                                    d.notice = e;
+                                }
+                                d.confirm_clear = false;
+                                d.persist_settings();
+                                cx.notify()
+                            },
+                        ));
+                        if file_on {
+                            menu = menu
+                                .separator()
+                                .item(command(
+                                    &file_owner,
+                                    "Открыть файл (events.log)",
+                                    I::FolderOpen,
+                                    |d, _, cx| {
+                                        if let Err(e) = runtime::log_path().and_then(|path| {
+                                            std::process::Command::new("notepad.exe")
+                                                .arg(path)
+                                                .spawn()
+                                                .map_err(|e| e.to_string())
+                                        }) {
+                                            d.notice = e;
+                                        }
+                                        cx.notify()
+                                    },
+                                ))
+                                .item(command(
+                                    &file_owner,
+                                    "Очистить файл журнала",
+                                    I::Trash,
+                                    |d, _, cx| {
+                                        d.notice = runtime::log_path()
+                                            .and_then(|path| {
+                                                std::fs::write(path, []).map_err(|e| e.to_string())
+                                            })
+                                            .map(|_| "Файл журнала очищен".into())
+                                            .unwrap_or_else(|e| e);
+                                        d.confirm_clear = false;
+                                        cx.notify()
+                                    },
+                                ));
+                        }
+                        menu
+                    }),
+            )
+            .child({
+                let cols_owner = cx.weak_entity();
+                let cols = self.settings.columns.clone();
+                Button::new("log-cols")
+                    .small()
+                    .label("Столбцы ▾")
+                    .dropdown_menu(move |menu, _, _| {
+                        let chk = |on: bool, name: &str| {
+                            if on {
+                                format!("✓  {name}")
+                            } else {
+                                format!("     {name}")
+                            }
+                        };
+                        menu.item(command(
+                            &cols_owner,
+                            chk(cols.log_time, "Время (UTC)"),
+                            I::FileClock,
+                            |d, _, cx| {
+                                d.settings.columns.log_time = !d.settings.columns.log_time;
+                                d.persist_settings();
+                                cx.notify()
+                            },
+                        ))
+                        .item(command(
+                            &cols_owner,
+                            chk(cols.log_proto, "Протокол"),
+                            I::Network,
+                            |d, _, cx| {
+                                d.settings.columns.log_proto = !d.settings.columns.log_proto;
+                                d.persist_settings();
+                                cx.notify()
+                            },
+                        ))
+                        .item(command(
+                            &cols_owner,
+                            chk(cols.log_dir, "Направление"),
+                            I::ArrowDownUp,
+                            |d, _, cx| {
+                                d.settings.columns.log_dir = !d.settings.columns.log_dir;
+                                d.persist_settings();
+                                cx.notify()
+                            },
+                        ))
+                        .item(command(
+                            &cols_owner,
+                            chk(cols.log_remote, "Удалённый адрес"),
+                            I::Network,
+                            |d, _, cx| {
+                                d.settings.columns.log_remote = !d.settings.columns.log_remote;
+                                d.persist_settings();
+                                cx.notify()
+                            },
+                        ))
+                        .item(command(
+                            &cols_owner,
+                            chk(cols.log_count, "Повторы (Раз)"),
+                            I::ListChecks,
+                            |d, _, cx| {
+                                d.settings.columns.log_count = !d.settings.columns.log_count;
+                                d.persist_settings();
+                                cx.notify()
+                            },
+                        ))
+                        .item(command(
+                            &cols_owner,
+                            chk(cols.log_filter, "Фильтр WFP"),
+                            I::Shield,
+                            |d, _, cx| {
+                                d.settings.columns.log_filter = !d.settings.columns.log_filter;
+                                d.persist_settings();
+                                cx.notify()
+                            },
+                        ))
+                    })
+            });
+        let mut visible: Vec<_> = self
+            .log_entries
+            .iter()
+            .enumerate()
+            .filter(|(_, e)| self.log_filter.matches(e) && matches_event(e, q))
+            .map(|(i, _)| i)
+            .collect();
+        let lsort = self.log_sort;
+        let ldesc = self.log_sort_desc;
+        visible.sort_by(|&a, &b| {
+            let ea = &self.log_entries[a];
+            let eb = &self.log_entries[b];
+            let ord = match lsort {
+                LogSort::Time => ea.last_seen_ms.cmp(&eb.last_seen_ms),
+                LogSort::App => {
+                    let na = ea
+                        .app
+                        .as_deref()
+                        .map(basename)
+                        .unwrap_or("без пути")
+                        .to_ascii_lowercase();
+                    let nb = eb
+                        .app
+                        .as_deref()
+                        .map(basename)
+                        .unwrap_or("без пути")
+                        .to_ascii_lowercase();
+                    na.cmp(&nb)
+                        .then_with(|| ea.last_seen_ms.cmp(&eb.last_seen_ms))
+                }
+                LogSort::Proto => ea.protocol.cmp(&eb.protocol),
+                LogSort::Remote => ea.remote.cmp(&eb.remote),
+                LogSort::Count => ea.count.cmp(&eb.count),
+            };
+            if ldesc { ord.reverse() } else { ord }
+        });
+        let empty = visible.is_empty();
+        let selected = self.log_selection.as_ref().filter(|e| {
+            self.log_filter.matches(e) && matches_event(e, q) && self.log_entries.contains(e)
+        });
+        let lhdr = |base: &str, col: LogSort| {
+            if self.log_sort == col {
+                format!("{base} {}", if self.log_sort_desc { "▼" } else { "▲" })
+            } else {
+                base.to_owned()
+            }
+        };
+        let lc = &self.settings.columns;
+        let header = div()
+            .flex()
+            .items_center()
+            .gap_2()
+            .px_3()
+            .h(px(28.))
+            .flex_shrink_0()
+            .bg(rgb(p.surface_alt))
+            .border_b_1()
+            .border_color(rgb(p.border))
+            .text_size(px(11.5))
+            .text_color(rgb(p.text_secondary))
+            .when(lc.log_time, |h| {
+                h.child(
+                    cell(68., lhdr("UTC", LogSort::Time))
+                        .id("log-hdr-time")
+                        .cursor_pointer()
+                        .hover(move |s| s.text_color(rgb(p.text)))
+                        .on_click(cx.listener(|d, _, _, cx| {
+                            if d.log_sort == LogSort::Time {
+                                d.log_sort_desc = !d.log_sort_desc;
+                            } else {
+                                d.log_sort = LogSort::Time;
+                                d.log_sort_desc = true;
+                            }
+                            cx.notify()
+                        })),
+                )
+            })
+            .child(
+                cell(154., lhdr("Приложение", LogSort::App))
+                    .id("log-hdr-app")
+                    .cursor_pointer()
+                    .hover(move |s| s.text_color(rgb(p.text)))
+                    .on_click(cx.listener(|d, _, _, cx| {
+                        if d.log_sort == LogSort::App {
+                            d.log_sort_desc = !d.log_sort_desc;
+                        } else {
+                            d.log_sort = LogSort::App;
+                            d.log_sort_desc = false;
+                        }
+                        cx.notify()
+                    })),
+            )
+            .when(lc.log_proto, |h| {
+                h.child(
+                    cell(52., lhdr("Прот.", LogSort::Proto))
+                        .id("log-hdr-proto")
+                        .cursor_pointer()
+                        .hover(move |s| s.text_color(rgb(p.text)))
+                        .on_click(cx.listener(|d, _, _, cx| {
+                            if d.log_sort == LogSort::Proto {
+                                d.log_sort_desc = !d.log_sort_desc;
+                            } else {
+                                d.log_sort = LogSort::Proto;
+                                d.log_sort_desc = false;
+                            }
+                            cx.notify()
+                        })),
+                )
+            })
+            .when(lc.log_dir, |h| h.child(cell(50., "Напр.")))
+            .when(lc.log_remote, |h| {
+                h.child(
+                    div()
+                        .id("log-hdr-remote")
+                        .flex_1()
+                        .min_w_0()
+                        .truncate()
+                        .cursor_pointer()
+                        .hover(move |s| s.text_color(rgb(p.text)))
+                        .child(lhdr("Удалённый адрес", LogSort::Remote))
+                        .on_click(cx.listener(|d, _, _, cx| {
+                            if d.log_sort == LogSort::Remote {
+                                d.log_sort_desc = !d.log_sort_desc;
+                            } else {
+                                d.log_sort = LogSort::Remote;
+                                d.log_sort_desc = false;
+                            }
+                            cx.notify()
+                        })),
+                )
+            })
+            .when(lc.log_count, |h| {
+                h.child(
+                    cell(48., lhdr("Раз", LogSort::Count))
+                        .id("log-hdr-cnt")
+                        .cursor_pointer()
+                        .hover(move |s| s.text_color(rgb(p.text)))
+                        .on_click(cx.listener(|d, _, _, cx| {
+                            if d.log_sort == LogSort::Count {
+                                d.log_sort_desc = !d.log_sort_desc;
+                            } else {
+                                d.log_sort = LogSort::Count;
+                                d.log_sort_desc = true;
+                            }
+                            cx.notify()
+                        })),
+                )
+            })
+            .when(lc.log_filter, |h| {
+                h.child(div().flex_1().min_w_0().truncate().child("Фильтр WFP"))
+            });
+        let list = uniform_list(
+            "log-list",
+            visible.len(),
+            cx.processor(move |this, range: std::ops::Range<usize>, _, cx| {
+                let p = this.palette();
+                range
+                    .filter_map(|pos| {
+                        let idx = *visible.get(pos)?;
+                        let e = this.log_entries.get(idx)?;
+                        let active = this.log_selection.as_ref() == Some(e);
+                        let owner = cx.weak_entity();
+                        let clicked = e.clone();
+                        let item = e.clone();
+                        let own_filter =
+                            e.source_label.to_ascii_lowercase().starts_with("rivetwall");
+                        let remote_display = if this.settings.show_port_services {
+                            notify_window::format_addr_with_service(e.remote)
+                        } else {
+                            e.remote.to_string()
+                        };
+                        let lc = &this.settings.columns;
+                        let app_icon = e
+                            .app
+                            .as_deref()
+                            .map(|path| {
+                                this.system.app_icon_sized(
+                                    path,
+                                    false,
+                                    this.settings.show_app_icons,
+                                    p.text_muted,
+                                    p.red,
+                                    14.,
+                                )
+                            })
+                            .unwrap_or_else(|| icon(I::Shield, p.text_muted).into_any_element());
+                        Some(
+                            div()
+                                .id(("log-row", idx))
+                                .relative()
+                                .flex()
+                                .items_center()
+                                .gap_2()
+                                .px_3()
+                                .h(px(26.))
+                                .w_full()
+                                .cursor_pointer()
+                                .bg(rgb(if active { p.accent_soft } else { p.surface }))
+                                .border_b_1()
+                                .border_color(rgb(p.border_subtle))
+                                .hover(move |s| {
+                                    s.bg(rgb(if active { p.accent_soft } else { p.hover }))
+                                })
+                                .when(this.settings.show_status_stripes, |d| {
+                                    d.child(
+                                        div()
+                                            .absolute()
+                                            .left_0()
+                                            .top_0()
+                                            .bottom_0()
+                                            .w(px(3.))
+                                            .bg(rgb(if own_filter { p.red } else { p.amber })),
+                                    )
+                                })
+                                .text_size(px(11.5))
+                                .text_color(rgb(p.text_secondary))
+                                .when(lc.log_time, |d| {
+                                    d.child(
+                                        cell(68., clock(e.last_seen_ms)).font_family("Consolas"),
+                                    )
+                                })
+                                .child(
+                                    div()
+                                        .w(px(154.))
+                                        .flex_shrink_0()
+                                        .flex()
+                                        .items_center()
+                                        .gap_1p5()
+                                        .min_w_0()
+                                        .child(app_icon)
+                                        .child(
+                                            div()
+                                                .flex_1()
+                                                .min_w_0()
+                                                .truncate()
+                                                .text_size(px(12.))
+                                                .font_weight(FontWeight::MEDIUM)
+                                                .text_color(rgb(p.text))
+                                                .child(
+                                                    e.app
+                                                        .as_deref()
+                                                        .map(basename)
+                                                        .unwrap_or("Без пути")
+                                                        .to_owned(),
+                                                ),
+                                        ),
+                                )
+                                .when(lc.log_proto, |d| d.child(cell(52., protocol(e.protocol))))
+                                .when(lc.log_dir, |d| d.child(cell(50., direction(e.direction))))
+                                .when(lc.log_remote, |d| {
+                                    d.child(
+                                        div()
+                                            .flex_1()
+                                            .min_w_0()
+                                            .truncate()
+                                            .font_family("Consolas")
+                                            .text_color(rgb(p.text))
+                                            .child(remote_display),
+                                    )
+                                })
+                                .when(lc.log_count, |d| {
+                                    d.child(cell(48., format!("×{}", e.count)))
+                                })
+                                .when(lc.log_filter, |d| {
+                                    d.child(
+                                        div()
+                                            .flex_1()
+                                            .min_w_0()
+                                            .truncate()
+                                            .child(e.source_label.clone()),
+                                    )
+                                })
+                                .on_click(cx.listener(move |d, _, _, cx| {
+                                    d.log_selection = (!active).then(|| clicked.clone());
+                                    if !active {
+                                        d.lookup_log_ip(clicked.remote.ip(), cx);
+                                    }
+                                    cx.notify()
+                                }))
+                                .context_menu(move |menu, _, _| {
+                                    let mut menu = menu.min_w(px(236.));
+                                    if can_check(&item) {
+                                        let check = item.clone();
+                                        let draft = item.clone();
+                                        menu = menu
+                                            .item(command(
+                                                &owner,
+                                                "Проверить правила",
+                                                I::Search,
+                                                move |d, w, cx| d.check_event(&check, w, cx),
+                                            ))
+                                            .item(command(
+                                                &owner,
+                                                "Создать правило для адреса…",
+                                                I::Plus,
+                                                move |d, w, cx| d.edit_event(&draft, w, cx),
+                                            ))
+                                            .separator();
+                                    }
+                                    if let Some(path) = &item.app {
+                                        menu = menu.item(copy("Копировать путь", path.clone()));
+                                    }
+                                    menu.item(copy("Копировать адрес", item.remote.to_string()))
+                                        .item(copy(
+                                            "Копировать источник",
+                                            item.source_label.clone(),
+                                        ))
+                                        .item(copy(
+                                            "Копировать ID фильтра",
+                                            item.filter_id.to_string(),
+                                        ))
+                                })
+                                .into_any_element(),
+                        )
+                    })
+                    .collect::<Vec<_>>()
+            }),
+        )
+        .flex_1()
+        .min_h_0();
+
+        let (title, hint) = empty_message(
+            !self.log_entries.is_empty(),
+            self.settings.logging_enabled,
+            self.status_known.then_some(self.filtering),
+            active_sub,
+        );
+        let card = list_area(p)
+            .child(header)
+            .when(empty, |v| {
+                v.child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .items_center()
+                        .gap_1p5()
+                        .py_10()
+                        .text_color(rgb(p.text_muted))
+                        .child(icon(I::FileText, p.text_muted))
+                        .child(title)
+                        .child(div().text_size(px(12.)).child(hint)),
+                )
+            })
+            .child(scroll_list(list, &self.scroll.log))
+            .when_some(selected, |card, e| {
+                let check = e.clone();
+                let draft = e.clone();
+                card.child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .flex_shrink_0()
+                        .gap_1()
+                        .px_3()
+                        .py_2()
+                        .bg(rgb(p.surface_alt))
+                        .border_t_1()
+                        .border_color(rgb(p.border))
+                        .text_size(px(12.))
+                        .text_color(rgb(p.text_secondary))
+                        .child(
+                            div()
+                                .flex()
+                                .flex_wrap()
+                                .items_center()
+                                .gap_2()
+                                .gap_y_1()
+                                .child(status_badge("Блокировка", p.red, p.red_soft, p.red_border))
+                                .child(format!(
+                                    "#{} · {}–{} UTC · ×{}",
+                                    e.filter_id,
+                                    clock(e.first_seen_ms),
+                                    clock(e.last_seen_ms),
+                                    e.count
+                                ))
+                                .child(div().flex_1())
+                                .when(can_check(e), |bar| {
+                                    bar.child(
+                                        btn_soft("check-log", "Проверить", Some(I::Search), p)
+                                            .on_click(cx.listener(move |d, _, w, cx| {
+                                                d.check_event(&check, w, cx)
+                                            })),
+                                    )
+                                    .child(
+                                        btn_soft("rule-log", "Правило…", Some(I::Plus), p)
+                                            .on_click(cx.listener(move |d, _, w, cx| {
+                                                d.edit_event(&draft, w, cx)
+                                            })),
+                                    )
+                                })
+                                .child(btn_ghost("close-log", "", Some(I::X), p).on_click(
+                                    cx.listener(|d, _, _, cx| {
+                                        d.log_selection = None;
+                                        cx.notify()
+                                    }),
+                                )),
+                        )
+                        .child(
+                            div()
+                                .flex()
+                                .flex_wrap()
+                                .items_center()
+                                .gap_2()
+                                .gap_y_1()
+                                .truncate()
+                                .text_color(rgb(p.text))
+                                .child(e.source_label.clone())
+                                .child({
+                                    let ip = e.remote.ip();
+                                    let zone = rivet_policy::zone::NetworkZone::classify(ip);
+                                    if zone == rivet_policy::zone::NetworkZone::Wan
+                                        && self.settings.ipcheck_enabled
+                                    {
+                                        match self.log_ip_info.get(&ip) {
+                                            Some(Some(info)) => div()
+                                                .flex()
+                                                .items_center()
+                                                .gap_1p5()
+                                                .text_size(px(11.5))
+                                                .text_color(rgb(p.text_secondary))
+                                                .child("·")
+                                                .when_some(
+                                                    flags::flag_element(&info.country_code, p),
+                                                    |d, flag| d.child(flag),
+                                                )
+                                                .child(format!(
+                                                    "{} · {}",
+                                                    info.country_ru(),
+                                                    info.hosting_label()
+                                                ))
+                                                .into_any_element(),
+                                            None if self.log_ip_pending.contains(&ip) => div()
+                                                .text_size(px(11.5))
+                                                .text_color(rgb(p.text_secondary))
+                                                .child("· IPCheck…")
+                                                .into_any_element(),
+                                            _ => div()
+                                                .text_size(px(11.5))
+                                                .text_color(rgb(p.text_secondary))
+                                                .child(format!("· {}", zone.label()))
+                                                .into_any_element(),
+                                        }
+                                    } else {
+                                        div()
+                                            .text_size(px(11.5))
+                                            .text_color(rgb(p.text_secondary))
+                                            .child(format!("· {}", zone.label()))
+                                            .into_any_element()
+                                    }
+                                }),
+                        )
+                        .child(
+                            div().truncate().child(
+                                e.app
+                                    .clone()
+                                    .unwrap_or_else(|| "Путь к приложению недоступен".into()),
+                            ),
+                        )
+                        .child(div().font_family("Consolas").child({
+                            let flow = match e.local_addr {
+                                Some(local) => format!("{local} → {}", e.remote),
+                                None => e.remote.to_string(),
+                            };
+                            let layer = rivet_events::layer_name(e.layer_id);
+                            if layer.is_empty() {
+                                format!(
+                                    "{} · {} · {flow}",
+                                    direction(e.direction),
+                                    protocol(e.protocol),
+                                )
+                            } else {
+                                format!(
+                                    "{} · {} · {flow} · {layer}",
+                                    direction(e.direction),
+                                    protocol(e.protocol),
+                                )
+                            }
+                        })),
+                )
+            });
+
+        div()
+            .flex()
+            .flex_col()
+            .flex_1()
+            .min_h_0()
+            .child(status_bar)
+            .when(self.settings.show_section_hints, |d| {
+                d.child(
+                    div()
+                        .px_5()
+                        .py_1p5()
+                        .bg(rgb(p.surface_alt))
+                        .border_b_1()
+                        .border_color(rgb(p.border_subtle))
+                        .text_size(px(12.))
+                        .text_color(rgb(p.text_muted))
+                        .child("Подключения, заблокированные файрволом (WFP) за текущий сеанс. Показывает, какой именно фильтр остановил пакет. Поиск поддерживает port:, proto:, dir:, filter:, app:, source:."),
+                )
+            })
+            .child(card)
+    }
+
+    pub(super) fn export_packets_csv(&mut self) {
+        let root = std::env::var_os("LOCALAPPDATA")
+            .map(std::path::PathBuf::from)
+            .unwrap_or_else(std::env::temp_dir);
+        let dir = root.join("Rivetwall");
+        if let Err(e) = std::fs::create_dir_all(&dir) {
+            self.notice = format!("Ошибка экспорта лога пакетов: {e}");
+            return;
+        }
+        let path = dir.join("packets.csv");
+        let mut csv = String::from(
+            "timestamp_ms,app,direction,protocol,local,remote,zone,filter_id,layer,source\n",
+        );
+        for ev in &self.packet_entries {
+            let app = ev.app.as_deref().unwrap_or("");
+            let local = ev
+                .local_addr
+                .map(|a| a.to_string())
+                .unwrap_or_else(|| format!(":{}", ev.local_port));
+            let zone = rivet_policy::zone::NetworkZone::classify(ev.remote.ip()).label();
+            let layer = rivet_events::layer_name(ev.layer_id);
+            let src = packet_source(ev);
+            csv.push_str(&format!(
+                "{},\"{}\",{:?},{},{},{},\"{}\",{},{},\"{}\"\n",
+                ev.timestamp_ms,
+                app.replace('"', "\"\""),
+                ev.direction,
+                ev.protocol,
+                local,
+                ev.remote,
+                zone,
+                ev.filter_id,
+                layer,
+                src.replace('"', "\"\"")
+            ));
+        }
+        match rivet_import::write_atomic(&path, csv.as_bytes()) {
+            Ok(()) => self.notice = format!("Лог пакетов сохранён: {}", path.display()),
+            Err(e) => self.notice = format!("Ошибка экспорта лога пакетов: {e}"),
+        }
+    }
+
+    pub(super) fn packet_log_view(&self, q: &str, cx: &mut Context<Self>) -> impl IntoElement {
+        let p = self.palette();
+        let active_sub = self.event_sub.is_some();
+
+        let mut seg = div()
+            .flex()
+            .items_center()
+            .gap_0p5()
+            .p(px(3.))
+            .rounded_lg()
+            .bg(rgb(p.segment_bg));
+        for (idx, (f, label)) in [
+            (PacketFilter::All, "Все"),
+            (PacketFilter::Tcp, "TCP"),
+            (PacketFilter::Udp, "UDP"),
+            (PacketFilter::Out, "Исход."),
+            (PacketFilter::In, "Вход."),
+            (PacketFilter::Wan, "WAN"),
+            (PacketFilter::Local, "Локальные"),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            seg = seg.child(
+                seg_item(("pf", idx), label, self.packet_filter == f, p).on_click(cx.listener(
+                    move |this, _, _, cx| {
+                        this.packet_filter = f;
+                        cx.notify()
+                    },
+                )),
+            );
+        }
+
+        let toolbar = div()
+            .flex()
+            .flex_wrap()
+            .items_center()
+            .gap_2()
+            .gap_y_1p5()
+            .px_5()
+            .py_2p5()
+            .border_b_1()
+            .border_color(rgb(p.border))
+            .flex_shrink_0()
+            .child(seg)
+            .child(if self.packet_paused {
+                status_badge("На паузе", p.amber, p.amber_soft, p.amber_border)
+            } else if active_sub && self.settings.logging_enabled {
+                status_badge("Поток WFP", p.green, p.green_soft, p.green_border)
+            } else {
+                status_badge("Остановлен", p.text_muted, p.surface_alt, p.border)
+            })
+            .child(count_pill(
+                format!("Пакетов: {}", self.packet_entries.len()),
+                p.text_secondary,
+                p.surface_alt,
+            ))
+            .child(div().flex_1().min_w(px(8.)))
+            .child(
+                btn_soft(
+                    "pkt-pause",
+                    if self.packet_paused {
+                        "Продолжить"
+                    } else {
+                        "Пауза"
+                    },
+                    None,
+                    p,
+                )
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.packet_paused = !this.packet_paused;
+                    cx.notify()
+                })),
+            )
+            .child(
+                btn_ghost("pkt-clear", "Очистить", Some(I::Trash), p).on_click(cx.listener(
+                    |this, _, _, cx| {
+                        this.packet_entries.clear();
+                        this.packet_selection = None;
+                        this.notice = "Лог пакетов очищен".into();
+                        cx.notify()
+                    },
+                )),
+            )
+            .child({
+                let cols_owner = cx.weak_entity();
+                let cols = self.settings.columns.clone();
+                Button::new("pkt-cols")
+                    .small()
+                    .label("Столбцы ▾")
+                    .dropdown_menu(move |menu, _, _| {
+                        let chk = |on: bool, name: &str| {
+                            if on {
+                                format!("✓  {name}")
+                            } else {
+                                format!("     {name}")
+                            }
+                        };
+                        menu.item(command(
+                            &cols_owner,
+                            chk(cols.pkt_time, "Время (UTC)"),
+                            I::FileClock,
+                            |d, _, cx| {
+                                d.settings.columns.pkt_time = !d.settings.columns.pkt_time;
+                                d.persist_settings();
+                                cx.notify()
+                            },
+                        ))
+                        .item(command(
+                            &cols_owner,
+                            chk(cols.pkt_proto, "Протокол"),
+                            I::Network,
+                            |d, _, cx| {
+                                d.settings.columns.pkt_proto = !d.settings.columns.pkt_proto;
+                                d.persist_settings();
+                                cx.notify()
+                            },
+                        ))
+                        .item(command(
+                            &cols_owner,
+                            chk(cols.pkt_dir, "Направление"),
+                            I::ArrowDownUp,
+                            |d, _, cx| {
+                                d.settings.columns.pkt_dir = !d.settings.columns.pkt_dir;
+                                d.persist_settings();
+                                cx.notify()
+                            },
+                        ))
+                        .item(command(
+                            &cols_owner,
+                            chk(cols.pkt_local, "Локальный адрес"),
+                            I::Network,
+                            |d, _, cx| {
+                                d.settings.columns.pkt_local = !d.settings.columns.pkt_local;
+                                d.persist_settings();
+                                cx.notify()
+                            },
+                        ))
+                        .item(command(
+                            &cols_owner,
+                            chk(cols.pkt_remote, "Удалённый адрес"),
+                            I::Network,
+                            |d, _, cx| {
+                                d.settings.columns.pkt_remote = !d.settings.columns.pkt_remote;
+                                d.persist_settings();
+                                cx.notify()
+                            },
+                        ))
+                        .item(command(
+                            &cols_owner,
+                            chk(cols.pkt_zone, "Зона сети"),
+                            I::Shield,
+                            |d, _, cx| {
+                                d.settings.columns.pkt_zone = !d.settings.columns.pkt_zone;
+                                d.persist_settings();
+                                cx.notify()
+                            },
+                        ))
+                        .item(command(
+                            &cols_owner,
+                            chk(cols.pkt_filter, "Фильтр WFP"),
+                            I::Shield,
+                            |d, _, cx| {
+                                d.settings.columns.pkt_filter = !d.settings.columns.pkt_filter;
+                                d.persist_settings();
+                                cx.notify()
+                            },
+                        ))
+                    })
+            });
+
+        let mut visible: Vec<usize> = self
+            .packet_entries
+            .iter()
+            .enumerate()
+            .filter(|(_, e)| self.packet_filter.matches(e) && matches_packet(e, q))
+            .map(|(i, _)| i)
+            .collect();
+        let psort = self.packet_sort;
+        let pdesc = self.packet_sort_desc;
+        visible.sort_by(|&a, &b| {
+            let ea = &self.packet_entries[a];
+            let eb = &self.packet_entries[b];
+            let ord = match psort {
+                PacketSort::Time => ea.timestamp_ms.cmp(&eb.timestamp_ms),
+                PacketSort::App => {
+                    let na = ea
+                        .app
+                        .as_deref()
+                        .map(basename)
+                        .unwrap_or("без пути")
+                        .to_ascii_lowercase();
+                    let nb = eb
+                        .app
+                        .as_deref()
+                        .map(basename)
+                        .unwrap_or("без пути")
+                        .to_ascii_lowercase();
+                    na.cmp(&nb)
+                        .then_with(|| ea.timestamp_ms.cmp(&eb.timestamp_ms))
+                }
+                PacketSort::Proto => ea.protocol.cmp(&eb.protocol),
+                PacketSort::Remote => ea.remote.cmp(&eb.remote),
+            };
+            if pdesc { ord.reverse() } else { ord }
+        });
+        let empty = visible.is_empty();
+        let selected = self
+            .packet_selection
+            .as_ref()
+            .filter(|e| self.packet_filter.matches(e) && matches_packet(e, q));
+
+        let phdr = |base: &str, col: PacketSort| {
+            if self.packet_sort == col {
+                format!("{base} {}", if self.packet_sort_desc { "▼" } else { "▲" })
+            } else {
+                base.to_owned()
+            }
+        };
+        let pc = &self.settings.columns;
+        let header = div()
+            .flex()
+            .items_center()
+            .gap_2()
+            .px_3()
+            .h(px(28.))
+            .flex_shrink_0()
+            .bg(rgb(p.surface_alt))
+            .border_b_1()
+            .border_color(rgb(p.border))
+            .text_size(px(11.5))
+            .text_color(rgb(p.text_secondary))
+            .when(pc.pkt_time, |h| {
+                h.child(
+                    cell(88., phdr("Время (UTC)", PacketSort::Time))
+                        .id("pkt-hdr-time")
+                        .cursor_pointer()
+                        .hover(move |s| s.text_color(rgb(p.text)))
+                        .on_click(cx.listener(|d, _, _, cx| {
+                            if d.packet_sort == PacketSort::Time {
+                                d.packet_sort_desc = !d.packet_sort_desc;
+                            } else {
+                                d.packet_sort = PacketSort::Time;
+                                d.packet_sort_desc = true;
+                            }
+                            cx.notify()
+                        })),
+                )
+            })
+            .child(
+                cell(150., phdr("Приложение", PacketSort::App))
+                    .id("pkt-hdr-app")
+                    .cursor_pointer()
+                    .hover(move |s| s.text_color(rgb(p.text)))
+                    .on_click(cx.listener(|d, _, _, cx| {
+                        if d.packet_sort == PacketSort::App {
+                            d.packet_sort_desc = !d.packet_sort_desc;
+                        } else {
+                            d.packet_sort = PacketSort::App;
+                            d.packet_sort_desc = false;
+                        }
+                        cx.notify()
+                    })),
+            )
+            .when(pc.pkt_proto, |h| {
+                h.child(
+                    cell(50., phdr("Прот.", PacketSort::Proto))
+                        .id("pkt-hdr-proto")
+                        .cursor_pointer()
+                        .hover(move |s| s.text_color(rgb(p.text)))
+                        .on_click(cx.listener(|d, _, _, cx| {
+                            if d.packet_sort == PacketSort::Proto {
+                                d.packet_sort_desc = !d.packet_sort_desc;
+                            } else {
+                                d.packet_sort = PacketSort::Proto;
+                                d.packet_sort_desc = false;
+                            }
+                            cx.notify()
+                        })),
+                )
+            })
+            .when(pc.pkt_dir, |h| h.child(cell(50., "Напр.")))
+            .when(pc.pkt_local, |h| {
+                h.child(div().flex_1().min_w_0().truncate().child("Локальный адрес"))
+            })
+            .when(pc.pkt_remote, |h| {
+                h.child(
+                    div()
+                        .id("pkt-hdr-remote")
+                        .flex_1()
+                        .min_w_0()
+                        .truncate()
+                        .cursor_pointer()
+                        .hover(move |s| s.text_color(rgb(p.text)))
+                        .child(phdr("Удалённый адрес", PacketSort::Remote))
+                        .on_click(cx.listener(|d, _, _, cx| {
+                            if d.packet_sort == PacketSort::Remote {
+                                d.packet_sort_desc = !d.packet_sort_desc;
+                            } else {
+                                d.packet_sort = PacketSort::Remote;
+                                d.packet_sort_desc = false;
+                            }
+                            cx.notify()
+                        })),
+                )
+            })
+            .when(pc.pkt_zone, |h| h.child(cell(58., "Зона")))
+            .when(pc.pkt_filter, |h| {
+                h.child(div().flex_1().min_w_0().truncate().child("Фильтр WFP"))
+            });
+
+        let list = uniform_list(
+            "packet-list",
+            visible.len(),
+            cx.processor(move |this, range: std::ops::Range<usize>, _, cx| {
+                let p = this.palette();
+                range
+                    .filter_map(|pos| {
+                        let idx = *visible.get(pos)?;
+                        let e = this.packet_entries.get(idx)?;
+                        let active = this.packet_selection.as_ref() == Some(e);
+                        let zone = rivet_policy::zone::NetworkZone::classify(e.remote.ip());
+                        let (z_label, z_fg, z_bg) = match zone {
+                            rivet_policy::zone::NetworkZone::Wan => ("WAN", p.red, p.red_soft),
+                            rivet_policy::zone::NetworkZone::Lan
+                            | rivet_policy::zone::NetworkZone::LinkLocal => {
+                                ("LAN", p.accent, p.accent_soft)
+                            }
+                            rivet_policy::zone::NetworkZone::Cgnat => {
+                                ("VPN", p.amber, p.amber_soft)
+                            }
+                            rivet_policy::zone::NetworkZone::Loopback => {
+                                ("Local", p.green, p.green_soft)
+                            }
+                        };
+                        let local_str = e
+                            .local_addr
+                            .map(|a| {
+                                if this.settings.show_port_services {
+                                    notify_window::format_addr_with_service(a)
+                                } else {
+                                    a.to_string()
+                                }
+                            })
+                            .unwrap_or_else(|| format!(":{}", e.local_port));
+                        let src = packet_source(e);
+                        let clicked = e.clone();
+                        let agg = raw_to_agg(e);
+                        let owner = cx.weak_entity();
+                        let own_filter = src.to_ascii_lowercase().starts_with("rivetwall");
+                        let remote_display = if this.settings.show_port_services {
+                            notify_window::format_addr_with_service(e.remote)
+                        } else {
+                            e.remote.to_string()
+                        };
+                        let pc = &this.settings.columns;
+                        let app_icon = e
+                            .app
+                            .as_deref()
+                            .map(|path| {
+                                this.system.app_icon_sized(
+                                    path,
+                                    false,
+                                    this.settings.show_app_icons,
+                                    p.text_muted,
+                                    p.red,
+                                    14.,
+                                )
+                            })
+                            .unwrap_or_else(|| icon(I::Layers, p.text_muted).into_any_element());
+                        Some(
+                            div()
+                                .id(("pkt-row", idx))
+                                .relative()
+                                .flex()
+                                .items_center()
+                                .gap_2()
+                                .px_3()
+                                .h(px(26.))
+                                .w_full()
+                                .cursor_pointer()
+                                .bg(rgb(if active { p.accent_soft } else { p.surface }))
+                                .border_b_1()
+                                .border_color(rgb(p.border_subtle))
+                                .hover(move |s| {
+                                    s.bg(rgb(if active { p.accent_soft } else { p.hover }))
+                                })
+                                .when(this.settings.show_status_stripes, |d| {
+                                    d.child(
+                                        div()
+                                            .absolute()
+                                            .left_0()
+                                            .top_0()
+                                            .bottom_0()
+                                            .w(px(3.))
+                                            .bg(rgb(if own_filter { p.red } else { p.amber })),
+                                    )
+                                })
+                                .text_size(px(11.5))
+                                .text_color(rgb(p.text_secondary))
+                                .when(pc.pkt_time, |d| {
+                                    d.child(
+                                        cell(88., clock_ms(e.timestamp_ms)).font_family("Consolas"),
+                                    )
+                                })
+                                .child(
+                                    div()
+                                        .w(px(150.))
+                                        .flex_shrink_0()
+                                        .flex()
+                                        .items_center()
+                                        .gap_1p5()
+                                        .min_w_0()
+                                        .child(app_icon)
+                                        .child(
+                                            div()
+                                                .flex_1()
+                                                .min_w_0()
+                                                .truncate()
+                                                .text_size(px(12.))
+                                                .font_weight(FontWeight::MEDIUM)
+                                                .text_color(rgb(p.text))
+                                                .child(
+                                                    e.app
+                                                        .as_deref()
+                                                        .map(basename)
+                                                        .unwrap_or("Без пути")
+                                                        .to_owned(),
+                                                ),
+                                        ),
+                                )
+                                .when(pc.pkt_proto, |d| d.child(cell(50., protocol(e.protocol))))
+                                .when(pc.pkt_dir, |d| d.child(cell(50., direction(e.direction))))
+                                .when(pc.pkt_local, |d| {
+                                    d.child(
+                                        div()
+                                            .flex_1()
+                                            .min_w_0()
+                                            .truncate()
+                                            .font_family("Consolas")
+                                            .text_color(rgb(p.text_secondary))
+                                            .child(local_str),
+                                    )
+                                })
+                                .when(pc.pkt_remote, |d| {
+                                    d.child(
+                                        div()
+                                            .flex_1()
+                                            .min_w_0()
+                                            .truncate()
+                                            .font_family("Consolas")
+                                            .text_color(rgb(p.text))
+                                            .child(remote_display),
+                                    )
+                                })
+                                .when(pc.pkt_zone, |d| {
+                                    d.child(
+                                        div()
+                                            .w(px(58.))
+                                            .flex_shrink_0()
+                                            .child(count_pill(z_label, z_fg, z_bg)),
+                                    )
+                                })
+                                .when(pc.pkt_filter, |d| {
+                                    d.child(div().flex_1().min_w_0().truncate().child(src.clone()))
+                                })
+                                .on_click(cx.listener(move |d, _, _, cx| {
+                                    d.packet_selection = (!active).then(|| clicked.clone());
+                                    if !active {
+                                        d.lookup_log_ip(clicked.remote.ip(), cx);
+                                    }
+                                    cx.notify()
+                                }))
+                                .context_menu(move |menu, _, _| {
+                                    let mut menu = menu.min_w(px(236.));
+                                    if can_check(&agg) {
+                                        let check = agg.clone();
+                                        let draft = agg.clone();
+                                        menu = menu
+                                            .item(command(
+                                                &owner,
+                                                "Проверить правила",
+                                                I::Search,
+                                                move |d, w, cx| d.check_event(&check, w, cx),
+                                            ))
+                                            .item(command(
+                                                &owner,
+                                                "Создать правило для адреса…",
+                                                I::Plus,
+                                                move |d, w, cx| d.edit_event(&draft, w, cx),
+                                            ))
+                                            .separator();
+                                    }
+                                    if let Some(path) = &agg.app {
+                                        menu = menu.item(copy("Копировать путь", path.clone()));
+                                    }
+                                    menu.item(copy(
+                                        "Копировать удалённый адрес",
+                                        agg.remote.to_string(),
+                                    ))
+                                    .item(copy("Копировать источник", src.clone()))
+                                    .item(copy("Копировать ID фильтра", agg.filter_id.to_string()))
+                                })
+                                .into_any_element(),
+                        )
+                    })
+                    .collect::<Vec<_>>()
+            }),
+        )
+        .flex_1()
+        .min_h_0();
+
+        let (title, hint) = empty_message(
+            !self.packet_entries.is_empty(),
+            self.settings.logging_enabled,
+            self.status_known.then_some(self.filtering),
+            active_sub,
+        );
+        let card = list_area(p)
+            .child(header)
+            .when(empty, |v| {
+                v.child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .items_center()
+                        .gap_1p5()
+                        .py_10()
+                        .text_color(rgb(p.text_muted))
+                        .child(icon(I::Layers, p.text_muted))
+                        .child(title)
+                        .child(div().text_size(px(12.)).child(hint)),
+                )
+            })
+            .child(scroll_list(list, &self.scroll.packets))
+            .when_some(selected, |card, e| {
+                let agg = raw_to_agg(e);
+                let check = agg.clone();
+                let draft = agg.clone();
+                let ip = e.remote.ip();
+                let zone = rivet_policy::zone::NetworkZone::classify(ip);
+                let local = e
+                    .local_addr
+                    .map(|a| a.to_string())
+                    .unwrap_or_else(|| format!(":{}", e.local_port));
+                let layer = rivet_events::layer_name(e.layer_id);
+                card.child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .flex_shrink_0()
+                        .gap_1()
+                        .px_3()
+                        .py_2()
+                        .bg(rgb(p.surface_alt))
+                        .border_t_1()
+                        .border_color(rgb(p.border))
+                        .text_size(px(12.))
+                        .text_color(rgb(p.text_secondary))
+                        .child(
+                            div()
+                                .flex()
+                                .flex_wrap()
+                                .items_center()
+                                .gap_2()
+                                .gap_y_1()
+                                .child(status_badge("Пакет", p.red, p.red_soft, p.red_border))
+                                .child(format!(
+                                    "#{} · {} UTC · {layer}",
+                                    e.filter_id,
+                                    clock_ms(e.timestamp_ms)
+                                ))
+                                .child(div().flex_1())
+                                .when(can_check(&agg), |bar| {
+                                    bar.child(
+                                        btn_soft("pkt-check", "Проверить", Some(I::Search), p)
+                                            .on_click(cx.listener(move |d, _, w, cx| {
+                                                d.check_event(&check, w, cx)
+                                            })),
+                                    )
+                                    .child(
+                                        btn_soft("pkt-rule", "Правило…", Some(I::Plus), p)
+                                            .on_click(cx.listener(move |d, _, w, cx| {
+                                                d.edit_event(&draft, w, cx)
+                                            })),
+                                    )
+                                })
+                                .child(btn_ghost("close-pkt", "", Some(I::X), p).on_click(
+                                    cx.listener(|d, _, _, cx| {
+                                        d.packet_selection = None;
+                                        cx.notify()
+                                    }),
+                                )),
+                        )
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap_2()
+                                .truncate()
+                                .text_color(rgb(p.text))
+                                .child(packet_source(e))
+                                .child({
+                                    if zone == rivet_policy::zone::NetworkZone::Wan
+                                        && self.settings.ipcheck_enabled
+                                    {
+                                        match self.log_ip_info.get(&ip) {
+                                            Some(Some(info)) => div()
+                                                .flex()
+                                                .items_center()
+                                                .gap_1p5()
+                                                .text_size(px(11.5))
+                                                .text_color(rgb(p.text_secondary))
+                                                .child("·")
+                                                .when_some(
+                                                    flags::flag_element(&info.country_code, p),
+                                                    |d, flag| d.child(flag),
+                                                )
+                                                .child(format!(
+                                                    "{} · {}",
+                                                    info.country_ru(),
+                                                    info.hosting_label()
+                                                ))
+                                                .into_any_element(),
+                                            None if self.log_ip_pending.contains(&ip) => div()
+                                                .text_size(px(11.5))
+                                                .text_color(rgb(p.text_secondary))
+                                                .child("· IPCheck…")
+                                                .into_any_element(),
+                                            _ => div()
+                                                .text_size(px(11.5))
+                                                .text_color(rgb(p.text_secondary))
+                                                .child(format!("· {}", zone.label()))
+                                                .into_any_element(),
+                                        }
+                                    } else {
+                                        div()
+                                            .text_size(px(11.5))
+                                            .text_color(rgb(p.text_secondary))
+                                            .child(format!("· {}", zone.label()))
+                                            .into_any_element()
+                                    }
+                                }),
+                        )
+                        .child(
+                            div().truncate().child(
+                                e.app
+                                    .clone()
+                                    .unwrap_or_else(|| "Путь к приложению недоступен".into()),
+                            ),
+                        )
+                        .child(div().font_family("Consolas").child(format!(
+                            "{} · {} · {local} → {}",
+                            direction(e.direction),
+                            protocol(e.protocol),
+                            e.remote
+                        ))),
+                )
+            });
+
+        div()
+            .flex()
+            .flex_col()
+            .flex_1()
+            .min_h_0()
+            .child(toolbar)
+            .when(self.settings.show_section_hints, |d| {
+                d.child(
+                    div()
+                        .px_5()
+                        .py_1p5()
+                        .bg(rgb(p.surface_alt))
+                        .border_b_1()
+                        .border_color(rgb(p.border_subtle))
+                        .text_size(px(12.))
+                        .text_color(rgb(p.text_muted))
+                        .child("Неагрегированный поток пакетов WFP в реальном времени (как «Лог пакетов» в simplewall). Поиск поддерживает port:, proto:, dir:, zone:, filter:, app:, source:."),
+                )
+            })
+            .child(card)
+    }
+}
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn unavailable_wfp_does_not_imply_disabled_protection() {
+        assert_eq!(
+            empty_message(false, true, None, false).0,
+            "Статус защиты неизвестен"
+        );
+        assert_eq!(
+            empty_message(false, true, Some(false), false).0,
+            "Защита не активна"
+        );
+        assert_eq!(
+            empty_message(false, true, Some(true), true).0,
+            "Ожидание блокировок"
+        );
+        assert_eq!(empty_message(true, true, None, false).0, "Совпадений нет");
+    }
+    fn sample_event() -> Event {
+        Event {
+            first_seen_ms: 45_300_100,
+            last_seen_ms: 45_302_100,
+            count: 4,
+            app: Some(r"C:\Program Files\Example\resolver.exe".into()),
+            direction: Direction::In,
+            protocol: 17,
+            local_addr: None,
+            remote: "[2001:db8::1]:53".parse().unwrap(),
+            action: Action::Block,
+            filter_id: 721,
+            layer_id: 46,
+            source_label: "Rivetwall · DNS".into(),
+            unknown_filter: false,
+        }
+    }
+    #[test]
+    fn exact_filters_combine_with_ipv6_and_text() {
+        let e = sample_event();
+        assert!(matches_event(
+            &e,
+            "dir:in proto:udp port:53 filter:721 app:resolver source:dns 2001:db8::1"
+        ));
+        for q in [
+            "dir:out",
+            "proto:tcp",
+            "port:5",
+            "filter:72",
+            "app:dns",
+            "port:65536",
+        ] {
+            assert!(!matches_event(&e, q), "{q}");
+        }
+    }
+    #[test]
+    fn inbound_udp_round_trips_editor() {
+        let e = sample_event();
+        let draft = event_rule(&e).unwrap();
+        assert_eq!(draft.direction, Direction::In);
+        assert_eq!(draft.protocol, Some(17));
+        assert_eq!(draft.apps, vec![e.app.unwrap()]);
+        assert_eq!(draft.remote[0].input(), "[2001:db8::1]:53");
+        assert_eq!(
+            rivet_core::parse_remote(&draft.remote[0].input()).unwrap(),
+            draft.remote
+        );
+    }
+    #[test]
+    fn no_broad_draft_when_event_is_incomplete() {
+        let mut e = sample_event();
+        e.protocol = 58;
+        assert!(event_rule(&e).is_none());
+        e.protocol = 6;
+        e.remote.set_port(0);
+        assert!(event_rule(&e).is_none());
+        e.remote.set_port(443);
+        e.app = Some(r"\Device\HarddiskVolume9\a.exe".into());
+        assert!(event_rule(&e).is_none());
+        e.app = None;
+        assert!(event_rule(&e).is_none());
+    }
+    #[test]
+    fn clock_wraps_utc_midnight() {
+        assert_eq!(clock(86_399_999), "23:59:59");
+        assert_eq!(clock(86_400_000), "00:00:00");
+    }
+}

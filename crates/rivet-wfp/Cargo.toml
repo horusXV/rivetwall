@@ -1,0 +1,11 @@
+[package]
+name = "rivet-wfp"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+ipnet = { version = "2", features = ["serde"] }
+rivet-policy = { path = "../rivet-policy" }
+serde = { version = "1", features = ["derive"] }
+sha2 = "0.10"

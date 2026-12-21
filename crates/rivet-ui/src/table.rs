@@ -1,0 +1,2387 @@
+//! Redesigned Apps & Rules workspace with segmented filters, pill switches, and right-side inspector.
+use super::*;
+use gpui_component::menu::ContextMenuExt;
+use gpui_component::{button::Button, menu::DropdownMenu};
+use theme::{
+    Palette, btn_danger, btn_ghost, btn_primary, btn_soft, count_pill, dot, icon, seg_item,
+    status_badge, toggle_switch,
+};
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum AppFilter {
+    All,
+    Allowed,
+    ByRules,
+    Missing,
+    Default,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum RuleFilter {
+    All,
+    Enabled,
+    Allow,
+    Block,
+    Blocklists,
+}
+
+fn access_label(on: bool, active: usize) -> &'static str {
+    if on {
+        "Разрешено"
+    } else if active > 0 {
+        "По правилам"
+    } else {
+        "По умолчанию"
+    }
+}
+
+fn access_cell(on: bool, active: usize, p: Palette) -> gpui::Div {
+    let label = access_label(on, active);
+    let box_el = div().w(px(116.)).flex().items_center().flex_shrink_0();
+    if on {
+        box_el.child(status_badge(label, p.green, p.green_soft, p.green_border))
+    } else if active > 0 {
+        box_el.child(status_badge(
+            label,
+            p.accent,
+            p.accent_soft,
+            p.accent_border,
+        ))
+    } else {
+        box_el.child(
+            div()
+                .flex()
+                .items_center()
+                .gap_1p5()
+                .px_1p5()
+                .text_size(px(12.))
+                .text_color(rgb(p.text_muted))
+                .child(dot(p.text_muted))
+                .child(label),
+        )
+    }
+}
+
+impl Desktop {
+    pub(super) fn interface_label(&self, luid: u64) -> String {
+        if let Some(Ok(ifaces)) = self.system.snapshot.as_ref().map(|s| &s.interfaces)
+            && let Some(found) = ifaces.iter().find(|i| i.luid == luid)
+        {
+            return format!("{} ({})", found.alias, found.kind);
+        }
+        format!("LUID 0x{luid:x}")
+    }
+
+    pub(super) fn inspect_app_identity(&mut self, path: &str, cx: &mut Context<Self>) {
+        let key = path.to_ascii_lowercase();
+        if self.app_identities.contains_key(&key) || !self.app_identity_pending.insert(key.clone())
+        {
+            return;
+        }
+        let path_owned = path.to_owned();
+        cx.spawn(async move |this, cx| {
+            let result = cx
+                .background_executor()
+                .spawn(async move {
+                    let p = std::path::Path::new(&path_owned);
+                    let id = rivet_windows::identity::inspect_file(p);
+                    let signer = if id.signed {
+                        rivet_windows::identity::signer_name(p)
+                    } else {
+                        None
+                    };
+                    let parent = rivet_windows::parent_process_for_exe(&path_owned);
+                    (id, signer, parent)
+                })
+                .await;
+            let _ = this.update(cx, |d, cx| {
+                d.app_identity_pending.remove(&key);
+                d.app_identities.insert(key, result);
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    pub(super) fn rule_counts(&self, i: usize) -> (usize, usize) {
+        let doc = &self.model.doc;
+        let path = &doc.apps[i];
+        doc.rules
+            .iter()
+            .zip(&doc.flags[doc.apps.len()..])
+            .filter(|(r, _)| r.apps.iter().any(|a| a.eq_ignore_ascii_case(path)))
+            .fold((0, 0), |(n, k), (_, enabled)| {
+                (n + 1, k + usize::from(*enabled))
+            })
+    }
+
+    pub(super) fn toggle(&mut self, i: usize, value: bool) {
+        if let Some(flag) = self.model.doc.flags.get_mut(i) {
+            *flag = value;
+            if i < self.model.doc.apps.len() {
+                self.current = i
+            } else {
+                self.selected_rule = Some(i)
+            }
+            self.folded[usize::from(value)] = false;
+            self.model.rebuild();
+            self.notice.clear()
+        }
+    }
+
+    pub(super) fn visible_app_indices(&self, cx: &App) -> Vec<usize> {
+        let q = self.query.read(cx).value().trim().to_lowercase();
+        self.visible_rows(&q)
+            .into_iter()
+            .filter_map(|r| match r {
+                Row::Entry(idx) => Some(idx),
+                Row::Group(_, _) => None,
+            })
+            .collect()
+    }
+
+    fn select_app_range(&mut self, from: usize, to: usize, visible: &[usize]) {
+        self.selected_apps.clear();
+        if let (Some(a), Some(b)) = (
+            visible.iter().position(|&x| x == from),
+            visible.iter().position(|&x| x == to),
+        ) {
+            let (lo, hi) = if a <= b { (a, b) } else { (b, a) };
+            for &idx in &visible[lo..=hi] {
+                self.selected_apps.insert(idx);
+            }
+        } else {
+            self.selected_apps.insert(to);
+        }
+    }
+
+    pub(super) fn select_all_visible_apps(&mut self, cx: &App) {
+        let visible = self.visible_app_indices(cx);
+        self.selected_apps = visible.iter().copied().collect();
+        if let Some(&first) = visible.first() {
+            self.selection_anchor = Some(first);
+            self.current = first;
+        }
+        self.drag_selecting = false;
+    }
+
+    fn set_selected_apps_allowed(&mut self, allowed: bool) {
+        let len = self.model.doc.apps.len();
+        let indices: Vec<usize> = self
+            .selected_apps
+            .iter()
+            .copied()
+            .filter(|&i| i < len)
+            .collect();
+        if indices.is_empty() {
+            return;
+        }
+        let mut changed = 0usize;
+        for i in &indices {
+            if self.model.doc.flags[*i] != allowed {
+                self.model.doc.flags[*i] = allowed;
+                changed += 1;
+            }
+        }
+        self.folded[usize::from(allowed)] = false;
+        self.model.rebuild();
+        self.notice = if allowed {
+            format!(
+                "Разрешено приложений: {} (изменено {changed}) · сохраните профиль",
+                indices.len()
+            )
+        } else {
+            format!(
+                "Снято разрешение у приложений: {} (изменено {changed}) · сохраните профиль",
+                indices.len()
+            )
+        };
+    }
+
+    fn confirm_delete_selected_apps(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        let len = self.model.doc.apps.len();
+        let indices: Vec<usize> = self
+            .selected_apps
+            .iter()
+            .copied()
+            .filter(|&i| i < len)
+            .collect();
+        if indices.is_empty() {
+            return;
+        }
+        let count = indices.len();
+        let answer = w.prompt(
+            gpui::PromptLevel::Warning,
+            &format!("Удалить выбранные приложения ({count})?"),
+            Some("Выбранные приложения будут удалены из профиля. Связанные правила при необходимости можно поправить отдельно."),
+            &["Удалить", "Отмена"],
+            cx,
+        );
+        cx.spawn(async move |this, cx| {
+            if !matches!(answer.await, Ok(0)) {
+                return;
+            }
+            let _ = this.update(cx, |d, cx| {
+                let mut removed = 0usize;
+                for idx in indices.into_iter().rev() {
+                    if d.model.remove_app(idx).is_ok() {
+                        removed += 1;
+                    }
+                }
+                d.selected_apps.clear();
+                d.selection_anchor = None;
+                d.drag_selecting = false;
+                if d.current >= d.model.doc.apps.len() {
+                    d.current = d.model.doc.apps.len().saturating_sub(1);
+                }
+                d.notice = format!("Удалено приложений: {removed} · сохраните профиль");
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    pub(super) fn visible_rule_indices(&self, cx: &App) -> Vec<usize> {
+        let q = self.query.read(cx).value().trim().to_lowercase();
+        self.visible_rows(&q)
+            .into_iter()
+            .filter_map(|r| match r {
+                Row::Entry(idx) => Some(idx),
+                Row::Group(_, _) => None,
+            })
+            .collect()
+    }
+
+    fn select_rule_range(&mut self, from: usize, to: usize, visible: &[usize]) {
+        self.selected_rules.clear();
+        if let (Some(a), Some(b)) = (
+            visible.iter().position(|&x| x == from),
+            visible.iter().position(|&x| x == to),
+        ) {
+            let (lo, hi) = if a <= b { (a, b) } else { (b, a) };
+            for &idx in &visible[lo..=hi] {
+                self.selected_rules.insert(idx);
+            }
+        } else {
+            self.selected_rules.insert(to);
+        }
+    }
+
+    pub(super) fn select_all_visible_rules(&mut self, cx: &App) {
+        let visible = self.visible_rule_indices(cx);
+        self.selected_rules = visible.iter().copied().collect();
+        if let Some(&first) = visible.first() {
+            self.selection_anchor = Some(first);
+            self.selected_rule = Some(first);
+        }
+        self.drag_selecting = false;
+    }
+
+    fn set_selected_rules_enabled(&mut self, enabled: bool) {
+        let offset = self.model.doc.apps.len();
+        let max_len = self.model.doc.flags.len();
+        let indices: Vec<usize> = self
+            .selected_rules
+            .iter()
+            .copied()
+            .filter(|&i| i >= offset && i < max_len)
+            .collect();
+        if indices.is_empty() {
+            return;
+        }
+        let mut changed = 0usize;
+        for &i in &indices {
+            if self.model.doc.flags[i] != enabled {
+                self.model.doc.flags[i] = enabled;
+                changed += 1;
+            }
+        }
+        self.folded[usize::from(enabled)] = false;
+        self.model.rebuild();
+        self.notice = if enabled {
+            format!(
+                "Включено правил: {} (изменено {changed}) · сохраните профиль",
+                indices.len()
+            )
+        } else {
+            format!(
+                "Отключено правил: {} (изменено {changed}) · сохраните профиль",
+                indices.len()
+            )
+        };
+    }
+
+    fn confirm_delete_selected_rules(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        let offset = self.model.doc.apps.len();
+        let max_len = self.model.doc.flags.len();
+        let rule_indices: Vec<usize> = self
+            .selected_rules
+            .iter()
+            .copied()
+            .filter(|&i| i >= offset && i < max_len)
+            .map(|i| i - offset)
+            .collect();
+        if rule_indices.is_empty() {
+            return;
+        }
+        let count = rule_indices.len();
+        let answer = w.prompt(
+            gpui::PromptLevel::Warning,
+            &format!("Удалить выбранные правила ({count})?"),
+            Some("Выбранные правила будут удалены из профиля. Изменение можно отменить до сохранения."),
+            &["Удалить", "Отмена"],
+            cx,
+        );
+        cx.spawn(async move |this, cx| {
+            if !matches!(answer.await, Ok(0)) {
+                return;
+            }
+            let _ = this.update(cx, |d, cx| {
+                let mut removed = 0usize;
+                for idx in rule_indices.into_iter().rev() {
+                    if d.model.remove_rule(idx).is_ok() {
+                        removed += 1;
+                    }
+                }
+                d.selected_rules.clear();
+                d.selected_rule = None;
+                d.selection_anchor = None;
+                d.drag_selecting = false;
+                d.notice = format!("Удалено правил: {removed} · сохраните профиль");
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    pub(super) fn toggle_rule_action(&mut self, i: usize) {
+        let offset = self.model.doc.apps.len();
+        if let Some(id) = i.checked_sub(offset)
+            && let Some(r) = self.model.doc.rules.get_mut(id)
+        {
+            r.action = if r.action == Action::Allow {
+                Action::Block
+            } else {
+                Action::Allow
+            };
+            self.selected_rule = Some(i);
+            self.model.rebuild();
+            self.notice = "Действие правила изменено".into();
+        }
+    }
+
+    pub(super) fn visible_rows(&self, q: &str) -> Vec<Row> {
+        let apps = self.tab == Tab::Apps;
+        let offset = self.model.doc.apps.len();
+        let indices = if apps {
+            0..offset
+        } else {
+            offset..self.model.doc.flags.len()
+        };
+        let exact_app =
+            !apps && !q.is_empty() && self.model.doc.apps.iter().any(|a| a.to_lowercase() == q);
+        let mut groups = [Vec::new(), Vec::new()];
+        for i in indices {
+            let on = self.model.doc.flags[i];
+            if apps {
+                let active = self.rule_counts(i).1;
+                let keep = match self.app_filter {
+                    AppFilter::All => true,
+                    AppFilter::Missing => self.missing.contains(&self.model.doc.apps[i]),
+                    AppFilter::Allowed => on,
+                    AppFilter::ByRules => !on && active > 0,
+                    AppFilter::Default => !on && active == 0,
+                };
+                if !keep {
+                    continue;
+                }
+            } else {
+                let r = &self.model.doc.rules[i - offset];
+                let keep = match self.rule_filter {
+                    RuleFilter::All => true,
+                    RuleFilter::Enabled => on,
+                    RuleFilter::Allow => r.action == Action::Allow,
+                    RuleFilter::Block => r.action == Action::Block,
+                    RuleFilter::Blocklists => r.name.starts_with("[Блоклист:"),
+                };
+                if !keep {
+                    continue;
+                }
+            }
+
+            let (name, fields) = if apps {
+                let path = &self.model.doc.apps[i];
+                (basename(path), path.as_str())
+            } else {
+                let r = &self.model.doc.rules[i - offset];
+                (r.name.as_str(), r.name.as_str())
+            };
+            if exact_app
+                && !self.model.doc.rules[i - offset]
+                    .apps
+                    .iter()
+                    .any(|a| a.to_lowercase() == q)
+            {
+                continue;
+            }
+            if !q.is_empty()
+                && !fields.to_lowercase().contains(q)
+                && (apps
+                    || (!self.model.doc.rules[i - offset]
+                        .remote
+                        .iter()
+                        .any(|e| e.input().to_lowercase().contains(q))
+                        && !self.model.doc.rules[i - offset]
+                            .apps
+                            .iter()
+                            .any(|a| a.to_lowercase().contains(q))))
+            {
+                continue;
+            }
+            groups[usize::from(on)].push((name.to_lowercase(), i))
+        }
+        let mut rows = vec![];
+        for (idx, group) in groups.iter_mut().enumerate().rev() {
+            if group.is_empty() {
+                continue;
+            }
+            rows.push(Row::Group(idx == 1, group.len()));
+            if self.folded[idx] {
+                continue;
+            }
+            if apps && self.newest {
+                newest_first(group, &self.model.doc)
+            } else {
+                group.sort_unstable();
+            }
+            if self.reverse && !(apps && self.newest) {
+                group.reverse()
+            }
+            rows.extend(group.iter().map(|(_, i)| Row::Entry(*i)))
+        }
+        rows
+    }
+
+    pub(super) fn move_selection(&mut self, delta: isize, q: &str) {
+        if !matches!(self.tab, Tab::Apps | Tab::Rules) {
+            return;
+        }
+        let entries: Vec<usize> = self
+            .visible_rows(q)
+            .into_iter()
+            .filter_map(|r| match r {
+                Row::Entry(i) => Some(i),
+                Row::Group(_, _) => None,
+            })
+            .collect();
+        if entries.is_empty() {
+            return;
+        }
+        let current = if !self.inspector_open {
+            None
+        } else if self.tab == Tab::Apps {
+            Some(self.current)
+        } else {
+            self.selected_rule
+        };
+        let next = match current.and_then(|cur| entries.iter().position(|&e| e == cur)) {
+            Some(pos) => {
+                let idx = (pos as isize + delta).clamp(0, (entries.len() - 1) as isize) as usize;
+                entries[idx]
+            }
+            None => {
+                if delta >= 0 {
+                    entries[0]
+                } else {
+                    *entries.last().unwrap()
+                }
+            }
+        };
+        if self.tab == Tab::Apps {
+            self.current = next;
+            self.inspector_open = true;
+        } else {
+            self.selected_rule = Some(next);
+            self.inspector_open = true;
+        }
+    }
+
+    fn row(&self, row: Row, cx: &mut Context<Self>) -> gpui::AnyElement {
+        let p = self.palette();
+        let apps = self.tab == Tab::Apps;
+        let compact_apps = apps && self.settings.show_filenames_only;
+        let line = div()
+            .flex()
+            .items_center()
+            .w_full()
+            .h(px(if compact_apps { 30. } else { 44. }))
+            .gap(px(if compact_apps { 8. } else { 10. }))
+            .px(px(if compact_apps { 12. } else { 16. }))
+            .border_b_1()
+            .border_color(rgb(p.border_subtle))
+            .text_size(px(if compact_apps { 12.5 } else { 13. }));
+        let i = match row {
+            Row::Group(on, count) => {
+                let idx = usize::from(on);
+                let label = match (apps, on) {
+                    (true, true) => "Разрешены",
+                    (true, false) => "Без общего разрешения",
+                    (false, true) => "Активные правила",
+                    (false, false) => "Отключённые правила",
+                };
+                return line
+                    .id(("group", idx))
+                    .cursor_pointer()
+                    .bg(rgb(p.surface_alt))
+                    .text_color(rgb(p.text_secondary))
+                    .text_size(px(12.))
+                    .hover(move |v| v.bg(rgb(p.hover)).text_color(rgb(p.text)))
+                    .child(icon(
+                        if self.folded[idx] {
+                            I::ChevronRight
+                        } else {
+                            I::ChevronDown
+                        },
+                        p.text_muted,
+                    ))
+                    .child(div().font_weight(FontWeight::SEMIBOLD).child(label))
+                    .child(count_pill(count.to_string(), p.text_muted, p.surface))
+                    .child(div().flex_1())
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.folded[idx] = !this.folded[idx];
+                        cx.notify()
+                    }))
+                    .into_any_element();
+            }
+            Row::Entry(i) => i,
+        };
+        let doc = &self.model.doc;
+        let on = doc.flags[i];
+        let selected = if apps {
+            self.selected_apps.contains(&i)
+                || (self.inspector_open && self.selected_apps.is_empty() && self.current == i)
+        } else {
+            self.selected_rules.contains(&i)
+                || (self.inspector_open
+                    && self.selected_rules.is_empty()
+                    && self.selected_rule == Some(i))
+        };
+        let rail_color = if apps {
+            let path = &doc.apps[i];
+            let (_, active) = self.rule_counts(i);
+            if self.missing.contains(path) {
+                Some(p.red)
+            } else if self.timer_for(path).is_some() {
+                Some(p.amber)
+            } else if on {
+                Some(p.green)
+            } else if active > 0 {
+                Some(p.accent)
+            } else {
+                None
+            }
+        } else if on {
+            let allow = doc.rules[i - doc.apps.len()].action == Action::Allow;
+            Some(if allow { p.green } else { p.red })
+        } else {
+            None
+        };
+        let mut line = line
+            .id(("item", i))
+            .relative()
+            .bg(rgb(if selected { p.selected } else { p.surface }))
+            .hover(move |s| s.bg(rgb(if selected { p.selected_hover } else { p.hover })))
+            .cursor_pointer()
+            .when_some(
+                self.settings
+                    .show_status_stripes
+                    .then_some(rail_color)
+                    .flatten(),
+                |d, c| {
+                    d.child(
+                        div()
+                            .absolute()
+                            .left_0()
+                            .top_0()
+                            .bottom_0()
+                            .w(px(3.))
+                            .bg(rgb(c)),
+                    )
+                },
+            )
+            .child(
+                toggle_switch(("sw", i), on, p)
+                    .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        cx.stop_propagation();
+                        this.toggle(i, !on);
+                        cx.notify()
+                    })),
+            );
+        if apps {
+            let path = &doc.apps[i];
+            let (total, active) = self.rule_counts(i);
+            let count = div().w(px(64.)).flex_shrink_0().flex().justify_center();
+            let count = if total == 0 {
+                count
+                    .font_family("Consolas")
+                    .text_color(rgb(p.text_muted))
+                    .child("—")
+                    .into_any_element()
+            } else {
+                count
+                    .id(("rules-count", i))
+                    .cursor_pointer()
+                    .child(count_pill(
+                        format!("{active}/{total}"),
+                        if active > 0 { p.accent } else { p.text_muted },
+                        if active > 0 {
+                            p.accent_soft
+                        } else {
+                            p.surface_alt
+                        },
+                    ))
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        cx.stop_propagation();
+                        this.show_rules(i, window, cx)
+                    }))
+                    .into_any_element()
+            };
+            line = line
+                .child(self.system.app_icon_sized(
+                    path,
+                    self.missing.contains(path),
+                    self.settings.show_app_icons,
+                    p.text_muted,
+                    p.red,
+                    if compact_apps { 15. } else { 18. },
+                ))
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .flex()
+                        .flex_col()
+                        .child(
+                            div()
+                                .truncate()
+                                .font_weight(FontWeight::MEDIUM)
+                                .text_color(rgb(if self.missing.contains(path) {
+                                    p.red
+                                } else {
+                                    p.text
+                                }))
+                                .child(basename(path).to_owned()),
+                        )
+                        .when(!self.settings.show_filenames_only, |d| {
+                            d.child(
+                                div()
+                                    .truncate()
+                                    .font_family("Consolas")
+                                    .text_size(px(11.))
+                                    .text_color(rgb(p.text_muted))
+                                    .child(path.clone()),
+                            )
+                        }),
+                )
+                .when_some(self.timer_for(path), |row, timer| {
+                    row.child(
+                        div()
+                            .flex()
+                            .gap_1()
+                            .items_center()
+                            .text_color(rgb(p.accent))
+                            .text_size(px(12.))
+                            .child(icon(I::FileClock, p.accent))
+                            .child(timer.label()),
+                    )
+                })
+                .when(self.settings.columns.apps_rules, |row| row.child(count))
+                .when(self.settings.columns.apps_access, |row| {
+                    row.child(access_cell(on, active, p))
+                });
+        } else {
+            let r = &doc.rules[i - doc.apps.len()];
+            let allow = r.action == Action::Allow;
+            let endpoints = r
+                .remote
+                .iter()
+                .map(|e| e.input())
+                .collect::<Vec<_>>()
+                .join("; ");
+            let proto = match r.protocol {
+                Some(1) => "ICMP",
+                Some(6) => "TCP",
+                Some(17) => "UDP",
+                Some(58) => "ICMPv6",
+                _ => "Любой",
+            };
+            let action_el = if !on {
+                count_pill(
+                    if allow {
+                        "Разрешить"
+                    } else {
+                        "Блокировать"
+                    },
+                    p.text_muted,
+                    p.surface_alt,
+                )
+            } else if allow {
+                status_badge("Разрешить", p.green, p.green_soft, p.green_border)
+            } else {
+                status_badge("Блокировать", p.red, p.red_soft, p.red_border)
+            };
+            let iface_suffix = r
+                .interface_luid
+                .map(|luid| format!(" · {}", self.interface_label(luid)))
+                .unwrap_or_default();
+            line = line
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .flex()
+                        .flex_col()
+                        .child(
+                            div()
+                                .truncate()
+                                .font_weight(FontWeight::MEDIUM)
+                                .text_color(rgb(if on { p.text } else { p.text_muted }))
+                                .child(r.name.clone()),
+                        )
+                        .when(self.settings.columns.rules_details, |col| {
+                            col.child(
+                                div()
+                                    .truncate()
+                                    .font_family("Consolas")
+                                    .text_size(px(11.))
+                                    .text_color(rgb(p.text_muted))
+                                    .child(format!(
+                                        "{} · {proto} · {endpoints}{iface_suffix}",
+                                        match r.apps.as_slice() {
+                                            [] => "Все приложения".into(),
+                                            [app] => basename(app).to_owned(),
+                                            many => format!("{} прил.", many.len()),
+                                        }
+                                    )),
+                            )
+                        }),
+                )
+                .when(self.settings.columns.rules_action, |row| {
+                    row.child(
+                        div()
+                            .w(px(112.))
+                            .flex()
+                            .items_center()
+                            .justify_end()
+                            .flex_shrink_0()
+                            .child(action_el),
+                    )
+                });
+        }
+        let owner = cx.weak_entity();
+        line.on_mouse_down(
+            gpui::MouseButton::Left,
+            cx.listener(move |this, event: &gpui::MouseDownEvent, _, cx| {
+                if apps {
+                    if event.modifiers.shift {
+                        let visible = this.visible_app_indices(cx);
+                        let anchor = this.selection_anchor.unwrap_or(this.current);
+                        this.select_app_range(anchor, i, &visible);
+                        this.current = i;
+                        this.drag_selecting = false;
+                    } else if event.modifiers.control {
+                        if this.selected_apps.is_empty() && this.inspector_open {
+                            this.selected_apps.insert(this.current);
+                        }
+                        if !this.selected_apps.remove(&i) {
+                            this.selected_apps.insert(i);
+                        }
+                        this.selection_anchor = Some(i);
+                        this.current = i;
+                        this.drag_selecting = false;
+                    } else {
+                        this.selected_apps.clear();
+                        this.selected_apps.insert(i);
+                        this.selection_anchor = Some(i);
+                        this.current = i;
+                        this.drag_selecting = true;
+                    }
+                } else if event.modifiers.shift {
+                    let visible = this.visible_rule_indices(cx);
+                    let anchor = this.selection_anchor.or(this.selected_rule).unwrap_or(i);
+                    this.select_rule_range(anchor, i, &visible);
+                    this.selected_rule = Some(i);
+                    this.drag_selecting = false;
+                } else if event.modifiers.control {
+                    if this.selected_rules.is_empty()
+                        && this.inspector_open
+                        && let Some(cur) = this.selected_rule
+                    {
+                        this.selected_rules.insert(cur);
+                    }
+                    if !this.selected_rules.remove(&i) {
+                        this.selected_rules.insert(i);
+                    }
+                    this.selection_anchor = Some(i);
+                    this.selected_rule = Some(i);
+                    this.drag_selecting = false;
+                } else {
+                    this.selected_rules.clear();
+                    this.selected_rules.insert(i);
+                    this.selection_anchor = Some(i);
+                    this.selected_rule = Some(i);
+                    this.drag_selecting = true;
+                }
+                cx.notify();
+            }),
+        )
+        .on_mouse_move(
+            cx.listener(move |this, event: &gpui::MouseMoveEvent, _, cx| {
+                if !this.drag_selecting {
+                    return;
+                }
+                if event.pressed_button == Some(gpui::MouseButton::Left) {
+                    if apps {
+                        if this.current != i {
+                            let visible = this.visible_app_indices(cx);
+                            let anchor = this.selection_anchor.unwrap_or(i);
+                            this.select_app_range(anchor, i, &visible);
+                            this.current = i;
+                            cx.notify();
+                        }
+                    } else if this.selected_rule != Some(i) {
+                        let visible = this.visible_rule_indices(cx);
+                        let anchor = this.selection_anchor.unwrap_or(i);
+                        this.select_rule_range(anchor, i, &visible);
+                        this.selected_rule = Some(i);
+                        cx.notify();
+                    }
+                } else {
+                    this.drag_selecting = false;
+                }
+            }),
+        )
+        .on_mouse_down(
+            gpui::MouseButton::Right,
+            cx.listener(move |this, _, _, cx| {
+                this.drag_selecting = false;
+                if apps {
+                    if !this.selected_apps.contains(&i) {
+                        this.selected_apps.clear();
+                        this.selected_apps.insert(i);
+                        this.selection_anchor = Some(i);
+                    }
+                    this.inspector_open = true;
+                    this.current = i
+                } else {
+                    if !this.selected_rules.contains(&i) {
+                        this.selected_rules.clear();
+                        this.selected_rules.insert(i);
+                        this.selection_anchor = Some(i);
+                    }
+                    this.selected_rule = Some(i)
+                }
+                cx.notify()
+            }),
+        )
+        .on_click(cx.listener(move |this, event: &gpui::ClickEvent, w, cx| {
+            this.drag_selecting = false;
+            if apps {
+                if this.selected_apps.len() <= 1 {
+                    this.inspector_open = true;
+                    if let Some(p) = this.model.doc.apps.get(i).cloned() {
+                        this.inspect_app_identity(&p, cx);
+                    }
+                }
+                this.current = i;
+                if event.click_count() == 2 {
+                    this.check_app(i, w, cx)
+                }
+            } else {
+                if this.selected_rules.len() <= 1 {
+                    this.inspector_open = true;
+                }
+                this.selected_rule = Some(i);
+                if event.click_count() == 2 {
+                    this.edit(true, w, cx)
+                }
+            }
+            cx.notify()
+        }))
+        .context_menu(move |menu, _, cx| menus::profile_menu(menu, &owner, i, apps, cx))
+        .into_any_element()
+    }
+
+    pub(super) fn show_rules(&mut self, i: usize, w: &mut Window, cx: &mut Context<Self>) {
+        let path = self.model.doc.apps[i].clone();
+        self.current = i;
+        self.selected_rule = None;
+        self.rule_filter = RuleFilter::All;
+        self.switch(Tab::Rules);
+        self.query.update(cx, |s, cx| s.set_value(path, w, cx));
+        cx.notify()
+    }
+
+    fn inspector_panel(&self, cx: &mut Context<Self>) -> Option<gpui::AnyElement> {
+        let p = self.palette();
+        let panel = div()
+            .id("inspector-scroll")
+            .when(self.tab == Tab::Rules, |v| {
+                v.child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .flex_shrink_0()
+                        .child(
+                            div()
+                                .text_size(px(11.))
+                                .text_color(rgb(p.text_muted))
+                                .child("Правило"),
+                        )
+                        .child(
+                            btn_ghost("close-inspector", "×", None, p)
+                                .text_size(px(19.))
+                                .size(px(25.))
+                                .px_0()
+                                .on_click(cx.listener(|d, _, _, cx| {
+                                    d.inspector_open = false;
+                                    cx.notify()
+                                })),
+                        ),
+                )
+            })
+            .overflow_y_scroll()
+            .w(px(276.))
+            .flex_shrink_0()
+            .h_full()
+            .flex()
+            .flex_col()
+            .gap_3()
+            .p_4()
+            .bg(rgb(p.surface))
+            .border_l_1()
+            .border_color(rgb(p.border));
+
+        if self.tab == Tab::Apps {
+            let i = self.current;
+            let path = self.model.doc.apps.get(i)?;
+            let on = *self.model.doc.flags.get(i)?;
+            let (total, active) = self.rule_counts(i);
+            let copy_path = path.clone();
+            let reveal = path.clone();
+            let timed = path.clone();
+            let owner = cx.weak_entity();
+            let hash_path = path.clone();
+            let exists = std::path::Path::new(path).is_file();
+            let missing = self.missing.contains(path);
+            let id_key = path.to_ascii_lowercase();
+            let id_cached = self.app_identities.get(&id_key).cloned();
+            let id_loading = self.app_identity_pending.contains(&id_key);
+            let live_conns = self
+                .system
+                .snapshot
+                .as_ref()
+                .and_then(|s| s.connections.as_ref().ok())
+                .map(|rows| {
+                    rows.iter()
+                        .filter(|c| {
+                            c.path
+                                .as_deref()
+                                .is_some_and(|p| p.eq_ignore_ascii_case(path))
+                        })
+                        .count()
+                })
+                .unwrap_or(0);
+            let session_blocks: u64 = self
+                .log_entries
+                .iter()
+                .filter(|e| {
+                    e.app
+                        .as_deref()
+                        .is_some_and(|p| p.eq_ignore_ascii_case(path))
+                })
+                .map(|e| e.count)
+                .sum();
+            let app_base_for_conns = basename(path).to_owned();
+            let app_base_for_logs = basename(path).to_owned();
+
+            let mut meta_card = div()
+                .p_2p5()
+                .rounded_lg()
+                .bg(rgb(p.surface_alt))
+                .border_1()
+                .border_color(rgb(p.border_subtle))
+                .flex()
+                .flex_col()
+                .gap_1p5();
+            if let Some((ref fid, ref signer, ref parent)) = id_cached {
+                let sig_row = if let Some(name) = signer {
+                    status_badge(name.clone(), p.green, p.green_soft, p.green_border)
+                } else if fid.signed {
+                    status_badge("Подписано", p.green, p.green_soft, p.green_border)
+                } else {
+                    count_pill("Без подписи", p.text_muted, p.surface)
+                };
+                let size_str = if fid.size_bytes >= 1024 * 1024 {
+                    format!("{:.1} МБ", fid.size_bytes as f64 / (1024.0 * 1024.0))
+                } else if fid.size_bytes >= 1024 {
+                    format!("{} КБ", fid.size_bytes / 1024)
+                } else if fid.exists {
+                    format!("{} Б", fid.size_bytes)
+                } else {
+                    "—".into()
+                };
+                meta_card = meta_card
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .gap_1p5()
+                            .child(sig_row)
+                            .child(
+                                div()
+                                    .font_family("Consolas")
+                                    .text_size(px(11.))
+                                    .text_color(rgb(p.text_muted))
+                                    .child(size_str),
+                            ),
+                    )
+                    .when_some(fid.sha256.clone(), |c, hex| {
+                        let short = format!("SHA-256: {}…", &hex[..hex.len().min(12)]);
+                        c.child(
+                            div()
+                                .id("insp-sha-copy")
+                                .cursor_pointer()
+                                .font_family("Consolas")
+                                .text_size(px(11.))
+                                .text_color(rgb(p.text_secondary))
+                                .hover(move |s| s.text_color(rgb(p.accent)))
+                                .child(short)
+                                .on_click(cx.listener(move |d, _, _, cx| {
+                                    cx.write_to_clipboard(gpui::ClipboardItem::new_string(
+                                        hex.clone(),
+                                    ));
+                                    d.notice = "SHA-256 скопирован".into();
+                                    cx.notify();
+                                })),
+                        )
+                    })
+                    .when_some(parent.clone(), |c, par| {
+                        let copy_parent = par
+                            .parent_path
+                            .clone()
+                            .unwrap_or_else(|| par.parent_name.clone());
+                        let label =
+                            format!("Родитель: {} (PID {})", par.parent_name, par.parent_pid);
+                        c.child(
+                            div()
+                                .id("insp-parent-copy")
+                                .cursor_pointer()
+                                .truncate()
+                                .text_size(px(11.))
+                                .text_color(rgb(p.text_secondary))
+                                .hover(move |s| s.text_color(rgb(p.accent)))
+                                .child(label)
+                                .on_click(cx.listener(move |d, _, _, cx| {
+                                    cx.write_to_clipboard(gpui::ClipboardItem::new_string(
+                                        copy_parent.clone(),
+                                    ));
+                                    d.notice = "Путь родительского процесса скопирован".into();
+                                    cx.notify();
+                                })),
+                        )
+                    });
+            } else if id_loading {
+                meta_card = meta_card.child(
+                    div()
+                        .text_size(px(11.5))
+                        .text_color(rgb(p.text_muted))
+                        .child("Проверка подписи и SHA-256…"),
+                );
+            }
+            meta_card = meta_card.child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_1p5()
+                    .pt_1()
+                    .border_t_1()
+                    .border_color(rgb(p.border_subtle))
+                    .child(
+                        div()
+                            .id("insp-jump-conns")
+                            .cursor_pointer()
+                            .child(count_pill(
+                                format!("Соед.: {live_conns}"),
+                                if live_conns > 0 {
+                                    p.accent
+                                } else {
+                                    p.text_muted
+                                },
+                                if live_conns > 0 {
+                                    p.accent_soft
+                                } else {
+                                    p.surface
+                                },
+                            ))
+                            .on_click(cx.listener(move |d, _, w, cx| {
+                                d.switch(Tab::Connections);
+                                d.refresh_connections(cx);
+                                d.query.update(cx, |s, cx| {
+                                    s.set_value(app_base_for_conns.clone(), w, cx)
+                                });
+                                cx.notify();
+                            })),
+                    )
+                    .child(
+                        div()
+                            .id("insp-jump-logs")
+                            .cursor_pointer()
+                            .child(count_pill(
+                                format!("Блок.: {session_blocks}"),
+                                if session_blocks > 0 {
+                                    p.red
+                                } else {
+                                    p.text_muted
+                                },
+                                if session_blocks > 0 {
+                                    p.red_soft
+                                } else {
+                                    p.surface
+                                },
+                            ))
+                            .on_click(cx.listener(move |d, _, w, cx| {
+                                d.switch(Tab::Log);
+                                d.query.update(cx, |s, cx| {
+                                    s.set_value(format!("app:{app_base_for_logs}"), w, cx)
+                                });
+                                cx.notify();
+                            })),
+                    ),
+            );
+
+            return Some(
+                panel
+                    .gap_2()
+                    .p_3()
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap_2p5()
+                            .child(
+                                div()
+                                    .size(px(36.))
+                                    .rounded_lg()
+                                    .flex()
+                                    .items_center()
+                                    .justify_center()
+                                    .bg(rgb(p.surface_alt))
+                                    .border_1()
+                                    .border_color(rgb(p.border))
+                                    .child(self.system.app_icon(
+                                        path,
+                                        missing,
+                                        self.settings.show_app_icons,
+                                        p.accent,
+                                        p.red,
+                                    )),
+                            )
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .flex()
+                                    .flex_col()
+                                    .child(
+                                        div()
+                                            .truncate()
+                                            .text_size(px(14.))
+                                            .font_weight(FontWeight::SEMIBOLD)
+                                            .text_color(rgb(p.text))
+                                            .child(basename(path).to_owned()),
+                                    )
+                                    .child(
+                                        div()
+                                            .text_size(px(11.5))
+                                            .text_color(rgb(if exists {
+                                                p.text_muted
+                                            } else {
+                                                p.amber
+                                            }))
+                                            .child(if exists {
+                                                "Файл на диске"
+                                            } else {
+                                                if missing {
+                                                    "Файл не найден"
+                                                } else {
+                                                    "Файл недоступен"
+                                                }
+                                            }),
+                                    ),
+                            )
+                            .child(
+                                btn_ghost("close-app-inspector", "×", None, p)
+                                    .text_size(px(19.))
+                                    .size(px(26.))
+                                    .px_0()
+                                    .on_click(cx.listener(|d, _, _, cx| {
+                                        d.inspector_open = false;
+                                        cx.notify()
+                                    })),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .id("insp-path")
+                            .p_2p5()
+                            .rounded_lg()
+                            .bg(rgb(p.surface_alt))
+                            .border_1()
+                            .border_color(rgb(p.border_subtle))
+                            .font_family("Consolas")
+                            .text_size(px(11.))
+                            .text_color(rgb(p.text_secondary))
+                            .child(path.clone())
+                            .child(
+                                div()
+                                    .flex()
+                                    .justify_end()
+                                    .gap_1()
+                                    .child(
+                                        btn_ghost("copy-path", "Копировать", Some(I::Copy), p)
+                                            .h(px(24.))
+                                            .px_1()
+                                            .on_click(cx.listener(move |d, _, _, cx| {
+                                                cx.write_to_clipboard(
+                                                    gpui::ClipboardItem::new_string(
+                                                        copy_path.clone(),
+                                                    ),
+                                                );
+                                                d.notice = "Путь скопирован".into();
+                                                cx.notify()
+                                            })),
+                                    )
+                                    .when(exists, |v| {
+                                        v.child(
+                                            btn_ghost(
+                                                "open-dir",
+                                                "В папке",
+                                                Some(I::FolderOpen),
+                                                p,
+                                            )
+                                            .h(px(24.))
+                                            .px_1()
+                                            .on_click(
+                                                move |_, _, cx| {
+                                                    cx.reveal_path(std::path::Path::new(&reveal))
+                                                },
+                                            ),
+                                        )
+                                    }),
+                            ),
+                    )
+                    .child(meta_card)
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .p_2p5()
+                            .rounded_lg()
+                            .bg(rgb(p.surface_alt))
+                            .child(
+                                div()
+                                    .text_size(px(12.5))
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .text_color(rgb(p.text))
+                                    .child("Общий доступ"),
+                            )
+                            .child(toggle_switch("insp-sw", on, p).on_click(cx.listener(
+                                move |this, _, _, cx| {
+                                    this.toggle(i, !on);
+                                    cx.notify()
+                                },
+                            ))),
+                    )
+                    .child({
+                        use rivet_policy::zone::NetworkZone;
+                        let mut zone_btns = div().flex().flex_wrap().gap_1();
+                        for (zi, (label, zone)) in [
+                            ("Интернет", NetworkZone::Wan),
+                            ("LAN", NetworkZone::Lan),
+                            ("Localhost", NetworkZone::Loopback),
+                            ("VPN", NetworkZone::Cgnat),
+                        ]
+                        .into_iter()
+                        .enumerate()
+                        {
+                            let app_path = path.clone();
+                            zone_btns = zone_btns.child(
+                                btn_soft(("insp-zone", zi), label, None, p)
+                                    .h(px(24.))
+                                    .px_2()
+                                    .text_size(px(11.5))
+                                    .on_click(cx.listener(move |d, _, _, cx| {
+                                        let rule = rivet_policy::Rule {
+                                            name: format!("{} · {label}", basename(&app_path)),
+                                            apps: vec![app_path.clone()],
+                                            remote: vec![rivet_policy::Endpoint::default()],
+                                            action: Action::Allow,
+                                            protocol: None,
+                                            direction: Direction::Both,
+                                            zone: Some(zone),
+                                            ..rivet_policy::Rule::default_empty()
+                                        };
+                                        match d.model.put_rule(None, rule) {
+                                            Ok(_) => {
+                                                d.notice = format!(
+                                                    "Добавлено правило зоны ({label}) · сохраните профиль"
+                                                );
+                                            }
+                                            Err(e) => d.notice = e,
+                                        }
+                                        cx.notify();
+                                    })),
+                            );
+                        }
+                        div()
+                            .p_2()
+                            .rounded_lg()
+                            .bg(rgb(p.surface_alt))
+                            .flex()
+                            .flex_col()
+                            .gap_1p5()
+                            .child(
+                                div()
+                                    .text_size(px(11.))
+                                    .text_color(rgb(p.text_muted))
+                                    .child("Разрешить только зону"),
+                            )
+                            .child(zone_btns)
+                    })
+                    .child(
+                        Button::new("temporary")
+                            .small()
+                            .label(
+                                self.timer_for(path)
+                                    .map(|g| format!("Доступ · {} ▾", g.label()))
+                                    .unwrap_or_else(|| "Временный доступ ▾".into()),
+                            )
+                            .dropdown_menu(move |mut menu, _, cx| {
+                                if owner
+                                    .upgrade()
+                                    .is_some_and(|v| v.read(cx).timer_for(&timed).is_some())
+                                {
+                                    let file = timed.clone();
+                                    return menu.item(menus::command(
+                                        &owner,
+                                        "Отменить таймер",
+                                        I::Ban,
+                                        move |d, _, cx| d.change_timer(&file, None, cx),
+                                    ));
+                                }
+                                for (label, min) in [
+                                    ("На 5 минут", 5),
+                                    ("На 15 минут", 15),
+                                    ("На 30 минут", 30),
+                                    ("До выхода процессов", 0),
+                                ] {
+                                    let file = timed.clone();
+                                    menu = menu.item(menus::command(
+                                        &owner,
+                                        label,
+                                        I::FileClock,
+                                        move |d, _, cx| d.change_timer(&file, Some(min), cx),
+                                    ))
+                                }
+                                menu
+                            }),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .gap_1p5()
+                            .child(
+                                btn_primary("insp-new-rule", "Создать правило", Some(I::Plus), p)
+                                    .w_full()
+                                    .on_click(cx.listener(move |this, _, w, cx| {
+                                        this.current = i;
+                                        this.edit(false, w, cx)
+                                    })),
+                            )
+                            .when(total > 0, |v| {
+                                v.child(
+                                    btn_soft(
+                                        "insp-rules",
+                                        format!("Правила ({active}/{total})"),
+                                        Some(I::ListChecks),
+                                        p,
+                                    )
+                                    .w_full()
+                                    .on_click(
+                                        cx.listener(move |this, _, w, cx| {
+                                            this.show_rules(i, w, cx)
+                                        }),
+                                    ),
+                                )
+                            })
+                            .child(
+                                btn_soft("insp-check", "Проверить соединение", Some(I::Network), p)
+                                    .w_full()
+                                    .on_click(
+                                        cx.listener(move |this, _, w, cx| this.check_app(i, w, cx)),
+                                    ),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .gap_1()
+                            .pt_2()
+                            .border_t_1()
+                            .border_color(rgb(p.border_subtle))
+                            .child(
+                                div()
+                                    .text_size(px(11.5))
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_color(rgb(p.text_muted))
+                                    .child("Быстрые пресеты"),
+                            )
+                            .child(
+                                div()
+                                    .flex()
+                                    .gap_1p5()
+                                    .child(
+                                        btn_soft("pre-https", "HTTPS", None, p).flex_1().on_click(
+                                            cx.listener(move |this, _, _, cx| {
+                                                this.apply_app_preset(
+                                                    i,
+                                                    rivet_policy::AppPreset::HttpsOnly,
+                                                );
+                                                cx.notify()
+                                            }),
+                                        ),
+                                    )
+                                    .child(btn_soft("pre-lan", "LAN", None, p).flex_1().on_click(
+                                        cx.listener(move |this, _, _, cx| {
+                                            this.apply_app_preset(
+                                                i,
+                                                rivet_policy::AppPreset::LanOnly,
+                                            );
+                                            cx.notify()
+                                        }),
+                                    ))
+                                    .child(
+                                        btn_soft("pre-block", "Блок", None, p).flex_1().on_click(
+                                            cx.listener(move |this, _, _, cx| {
+                                                this.apply_app_preset(
+                                                    i,
+                                                    rivet_policy::AppPreset::BlockAll,
+                                                );
+                                                cx.notify()
+                                            }),
+                                        ),
+                                    ),
+                            ),
+                    )
+                    .child(div().flex_1())
+                    .child(
+                        div()
+                            .flex()
+                            .gap_1p5()
+                            .when(exists, |v| {
+                                v.child(
+                                    btn_ghost("insp-sig", "Подпись", Some(I::Shield), p)
+                                        .flex_1()
+                                        .on_click(cx.listener(move |this, _, _, cx| {
+                                            let info = rivet_windows::identity::inspect_file(
+                                                std::path::Path::new(&hash_path),
+                                            );
+                                            let sig = if info.signed {
+                                                "Подпись валидна"
+                                            } else {
+                                                "Без подписи"
+                                            };
+                                            if let Some(hex) = info.sha256 {
+                                                cx.write_to_clipboard(
+                                                    gpui::ClipboardItem::new_string(hex),
+                                                );
+                                                this.notice = format!("{sig} · SHA-256 скопирован");
+                                            } else {
+                                                this.notice = sig.into();
+                                            }
+                                            cx.notify()
+                                        })),
+                                )
+                            })
+                            .child(
+                                btn_danger("insp-remove", "Удалить", Some(I::Trash), p)
+                                    .flex_1()
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        match this.model.remove_app(i) {
+                                            Ok(r) => {
+                                                this.current = this.current.min(
+                                                    this.model.doc.apps.len().saturating_sub(1),
+                                                );
+                                                this.notice = format!("Удалено: {}", basename(&r));
+                                            }
+                                            Err(e) => this.notice = e,
+                                        }
+                                        cx.notify()
+                                    })),
+                            ),
+                    )
+                    .into_any_element(),
+            );
+        }
+
+        let i = self.selected_rule?;
+        let id = i.checked_sub(self.model.doc.apps.len())?;
+        let r = self.model.doc.rules.get(id)?;
+        let on = *self.model.doc.flags.get(i)?;
+        let allow = r.action == Action::Allow;
+        let target = r
+            .remote
+            .iter()
+            .map(ToString::to_string)
+            .collect::<Vec<_>>()
+            .join("; ");
+        let scope = if r.apps.is_empty() {
+            "Все приложения".into()
+        } else {
+            r.apps
+                .iter()
+                .map(|a| basename(a))
+                .collect::<Vec<_>>()
+                .join(", ")
+        };
+
+        Some(
+            panel
+                .child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap_1()
+                        .child(
+                            div()
+                                .text_size(px(14.))
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(rgb(p.text))
+                                .child(r.name.clone()),
+                        )
+                        .child(if allow {
+                            status_badge("Разрешить", p.green, p.green_soft, p.green_border)
+                        } else {
+                            status_badge("Блокировать", p.red, p.red_soft, p.red_border)
+                        }),
+                )
+                .child(
+                    div()
+                        .p_2p5()
+                        .rounded_lg()
+                        .bg(rgb(p.surface_alt))
+                        .flex()
+                        .flex_col()
+                        .gap_1()
+                        .child(
+                            div()
+                                .text_size(px(11.5))
+                                .text_color(rgb(p.text_muted))
+                                .child(format!("Область: {scope}")),
+                        )
+                        .child(
+                            div()
+                                .font_family("Consolas")
+                                .text_size(px(12.))
+                                .text_color(rgb(p.text))
+                                .child(target),
+                        )
+                        .when_some(r.interface_luid, |v, luid| {
+                            v.child(
+                                div()
+                                    .text_size(px(11.5))
+                                    .text_color(rgb(p.accent))
+                                    .child(format!("Интерфейс: {}", self.interface_label(luid))),
+                            )
+                        })
+                        .when(!r.comment.is_empty(), |v| {
+                            v.child(
+                                div()
+                                    .text_size(px(11.5))
+                                    .text_color(rgb(p.text_secondary))
+                                    .child(r.comment.clone()),
+                            )
+                        }),
+                )
+                .when_some(
+                    {
+                        let now_secs = std::time::SystemTime::now()
+                            .duration_since(std::time::UNIX_EPOCH)
+                            .map(|d| d.as_secs())
+                            .ok();
+                        let rule_idx = i.saturating_sub(self.model.doc.apps.len());
+                        let diags: Vec<_> = rivet_core::analyze_document(&self.model.doc, now_secs)
+                            .into_iter()
+                            .filter(|d| d.rule_index == Some(rule_idx))
+                            .collect();
+                        (!diags.is_empty()).then_some(diags)
+                    },
+                    |v, diags| {
+                        let mut box_el = div()
+                            .p_2p5()
+                            .rounded_lg()
+                            .bg(rgb(p.amber_soft))
+                            .border_1()
+                            .border_color(rgb(p.amber_border))
+                            .flex()
+                            .flex_col()
+                            .gap_0p5()
+                            .text_size(px(11.5))
+                            .text_color(rgb(p.amber));
+                        for d in diags.into_iter().take(3) {
+                            box_el = box_el.child(format!("• {}", d.message));
+                        }
+                        v.child(box_el)
+                    },
+                )
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .p_2p5()
+                        .rounded_lg()
+                        .bg(rgb(p.surface_alt))
+                        .child(
+                            div()
+                                .text_size(px(12.5))
+                                .font_weight(FontWeight::MEDIUM)
+                                .text_color(rgb(p.text))
+                                .child("Правило активно"),
+                        )
+                        .child(toggle_switch("insp-rule-sw", on, p).on_click(cx.listener(
+                            move |this, _, _, cx| {
+                                this.toggle(i, !on);
+                                cx.notify()
+                            },
+                        ))),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap_1p5()
+                        .child(
+                            btn_primary(
+                                "insp-edit-rule",
+                                "Изменить правило",
+                                Some(I::SlidersHorizontal),
+                                p,
+                            )
+                            .w_full()
+                            .on_click(cx.listener(
+                                move |this, _, w, cx| {
+                                    this.selected_rule = Some(i);
+                                    this.edit(true, w, cx)
+                                },
+                            )),
+                        )
+                        .child(
+                            btn_soft("insp-dup-rule", "Дублировать", Some(I::Copy), p)
+                                .w_full()
+                                .on_click(
+                                    cx.listener(move |this, _, w, cx| this.duplicate(i, w, cx)),
+                                ),
+                        ),
+                )
+                .child(div().flex_1())
+                .child(
+                    btn_danger("insp-del-rule", "Удалить правило", Some(I::Trash), p)
+                        .w_full()
+                        .on_click(cx.listener(move |this, _, w, cx| this.confirm_delete(i, w, cx))),
+                )
+                .into_any_element(),
+        )
+    }
+
+    pub(super) fn table(&self, q: &str, compact: bool, cx: &mut Context<Self>) -> impl IntoElement {
+        let p = self.palette();
+        let rows = self.visible_rows(q);
+        let apps = self.tab == Tab::Apps;
+        let all_folded = self.folded.iter().all(|&f| f);
+
+        let mut seg = div()
+            .flex()
+            .items_center()
+            .gap_0p5()
+            .p(px(3.))
+            .rounded_lg()
+            .bg(rgb(p.segment_bg));
+        if apps {
+            for (idx, (f, label)) in [
+                (AppFilter::All, "Все"),
+                (AppFilter::Allowed, "Разрешены"),
+                (AppFilter::ByRules, "По правилам"),
+                (AppFilter::Default, "По умолчанию"),
+                (AppFilter::Missing, "Нет файла"),
+            ]
+            .into_iter()
+            .enumerate()
+            {
+                seg = seg.child(
+                    seg_item(("af", idx), label, self.app_filter == f, p).on_click(cx.listener(
+                        move |this, _, _, cx| {
+                            this.app_filter = f;
+                            cx.notify()
+                        },
+                    )),
+                );
+            }
+        } else {
+            for (idx, (f, label)) in [
+                (RuleFilter::All, "Все"),
+                (RuleFilter::Enabled, "Активные"),
+                (RuleFilter::Allow, "Разрешить"),
+                (RuleFilter::Block, "Блокировать"),
+                (RuleFilter::Blocklists, "Блоклисты"),
+            ]
+            .into_iter()
+            .enumerate()
+            {
+                seg = seg.child(
+                    seg_item(("rf", idx), label, self.rule_filter == f, p).on_click(cx.listener(
+                        move |this, _, _, cx| {
+                            this.rule_filter = f;
+                            cx.notify()
+                        },
+                    )),
+                );
+            }
+        }
+
+        let controls = div()
+            .flex()
+            .flex_wrap()
+            .items_center()
+            .gap_2()
+            .gap_y_1p5()
+            .px_5()
+            .py_2p5()
+            .border_b_1()
+            .border_color(rgb(p.border))
+            .flex_shrink_0()
+            .child(seg)
+            .child(div().flex_1().min_w(px(8.)))
+            .child(
+                btn_ghost(
+                    "sort-btn",
+                    if apps && self.newest {
+                        "Сначала новые"
+                    } else if self.reverse {
+                        "Я → А"
+                    } else {
+                        "А → Я"
+                    },
+                    Some(I::ArrowDownUp),
+                    p,
+                )
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    if apps && this.reverse {
+                        this.reverse = false;
+                        this.newest = true
+                    } else if apps && this.newest {
+                        this.newest = false
+                    } else {
+                        this.reverse = !this.reverse;
+                    }
+                    cx.notify()
+                })),
+            )
+            .child(
+                btn_ghost(
+                    "fold-btn",
+                    if all_folded {
+                        "Развернуть"
+                    } else {
+                        "Свернуть"
+                    },
+                    Some(if all_folded {
+                        I::ChevronsUpDown
+                    } else {
+                        I::ChevronsDownUp
+                    }),
+                    p,
+                )
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    let next = !all_folded;
+                    this.folded = [next, next];
+                    cx.notify()
+                })),
+            )
+            .child({
+                let cols_owner = cx.weak_entity();
+                let cols = self.settings.columns.clone();
+                let compact_paths = self.settings.show_filenames_only;
+                Button::new(if apps { "apps-cols" } else { "rules-cols" })
+                    .small()
+                    .label("Столбцы ▾")
+                    .dropdown_menu(move |menu, _, _| {
+                        let check = |on: bool, name: &str| {
+                            if on {
+                                format!("✓  {name}")
+                            } else {
+                                format!("     {name}")
+                            }
+                        };
+                        if apps {
+                            menu.item(menus::command(
+                                &cols_owner,
+                                check(!compact_paths, "Путь к файлу"),
+                                I::FolderOpen,
+                                |d, _, cx| {
+                                    d.settings.show_filenames_only =
+                                        !d.settings.show_filenames_only;
+                                    d.persist_settings();
+                                    cx.notify()
+                                },
+                            ))
+                            .item(menus::command(
+                                &cols_owner,
+                                check(cols.apps_rules, "Количество правил"),
+                                I::ListChecks,
+                                |d, _, cx| {
+                                    d.settings.columns.apps_rules = !d.settings.columns.apps_rules;
+                                    d.persist_settings();
+                                    cx.notify()
+                                },
+                            ))
+                            .item(menus::command(
+                                &cols_owner,
+                                check(cols.apps_access, "Статус доступа"),
+                                I::Shield,
+                                |d, _, cx| {
+                                    d.settings.columns.apps_access =
+                                        !d.settings.columns.apps_access;
+                                    d.persist_settings();
+                                    cx.notify()
+                                },
+                            ))
+                        } else {
+                            menu.item(menus::command(
+                                &cols_owner,
+                                check(cols.rules_details, "Подробности условий"),
+                                I::FileText,
+                                |d, _, cx| {
+                                    d.settings.columns.rules_details =
+                                        !d.settings.columns.rules_details;
+                                    d.persist_settings();
+                                    cx.notify()
+                                },
+                            ))
+                            .item(menus::command(
+                                &cols_owner,
+                                check(cols.rules_action, "Действие (Разрешить/Блокировать)"),
+                                I::Shield,
+                                |d, _, cx| {
+                                    d.settings.columns.rules_action =
+                                        !d.settings.columns.rules_action;
+                                    d.persist_settings();
+                                    cx.notify()
+                                },
+                            ))
+                        }
+                    })
+            });
+
+        let empty = rows.is_empty();
+        let filtered = !q.is_empty()
+            || (apps && self.app_filter != AppFilter::All)
+            || (!apps && self.rule_filter != RuleFilter::All);
+
+        let list = uniform_list(
+            if apps {
+                if self.settings.show_filenames_only {
+                    "apps-compact"
+                } else {
+                    "apps"
+                }
+            } else {
+                "rules"
+            },
+            rows.len(),
+            cx.processor(move |this, range: std::ops::Range<usize>, _, cx| {
+                range
+                    .map(|index| this.row(rows[index], cx))
+                    .collect::<Vec<_>>()
+            }),
+        )
+        .flex_1();
+
+        let mut list_pane = list_area(p)
+            .on_mouse_up(
+                gpui::MouseButton::Left,
+                cx.listener(|this, _, _, _| {
+                    this.drag_selecting = false;
+                }),
+            )
+            .on_mouse_up_out(
+                gpui::MouseButton::Left,
+                cx.listener(|this, _, _, _| {
+                    this.drag_selecting = false;
+                }),
+            );
+
+        let selected_count = if apps {
+            self.selected_apps
+                .iter()
+                .filter(|&&idx| idx < self.model.doc.apps.len())
+                .count()
+        } else {
+            let offset = self.model.doc.apps.len();
+            let max_len = self.model.doc.flags.len();
+            self.selected_rules
+                .iter()
+                .filter(|&&idx| idx >= offset && idx < max_len)
+                .count()
+        };
+        if apps && selected_count > 1 {
+            list_pane = list_pane.child(
+                div()
+                    .flex()
+                    .flex_wrap()
+                    .items_center()
+                    .justify_between()
+                    .gap_2()
+                    .gap_y_1p5()
+                    .px_4()
+                    .py_2()
+                    .flex_shrink_0()
+                    .bg(rgb(p.accent_soft))
+                    .border_b_1()
+                    .border_color(rgb(p.accent_border))
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap_2()
+                            .child(
+                                div()
+                                    .text_size(px(12.5))
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_color(rgb(p.accent))
+                                    .child(format!("Выбрано: {selected_count}")),
+                            )
+                            .child(
+                                btn_ghost("bulk-select-all", "Выбрать все", None, p).on_click(
+                                    cx.listener(|this, _, _, cx| {
+                                        this.select_all_visible_apps(cx);
+                                        cx.notify();
+                                    }),
+                                ),
+                            )
+                            .child(btn_ghost("bulk-clear", "Снять", None, p).on_click(
+                                cx.listener(|this, _, _, cx| {
+                                    this.selected_apps.clear();
+                                    this.selection_anchor = None;
+                                    this.drag_selecting = false;
+                                    cx.notify();
+                                }),
+                            )),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap_1p5()
+                            .child(
+                                btn_primary(
+                                    "bulk-allow",
+                                    format!("Разрешить ({selected_count})"),
+                                    Some(I::Check),
+                                    p,
+                                )
+                                .h(px(28.))
+                                .on_click(cx.listener(
+                                    |this, _, _, cx| {
+                                        this.set_selected_apps_allowed(true);
+                                        cx.notify();
+                                    },
+                                )),
+                            )
+                            .child(
+                                btn_soft(
+                                    "bulk-block",
+                                    format!("Запретить ({selected_count})"),
+                                    Some(I::Ban),
+                                    p,
+                                )
+                                .h(px(28.))
+                                .on_click(cx.listener(
+                                    |this, _, _, cx| {
+                                        this.set_selected_apps_allowed(false);
+                                        cx.notify();
+                                    },
+                                )),
+                            )
+                            .child(
+                                btn_danger(
+                                    "bulk-delete",
+                                    format!("Удалить ({selected_count})"),
+                                    Some(I::Trash),
+                                    p,
+                                )
+                                .h(px(28.))
+                                .on_click(cx.listener(
+                                    |this, _, w, cx| {
+                                        this.confirm_delete_selected_apps(w, cx);
+                                    },
+                                )),
+                            ),
+                    ),
+            );
+        } else if !apps && selected_count > 1 {
+            list_pane = list_pane.child(
+                div()
+                    .flex()
+                    .flex_wrap()
+                    .items_center()
+                    .justify_between()
+                    .gap_2()
+                    .gap_y_1p5()
+                    .px_4()
+                    .py_2()
+                    .flex_shrink_0()
+                    .bg(rgb(p.accent_soft))
+                    .border_b_1()
+                    .border_color(rgb(p.accent_border))
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap_2()
+                            .child(
+                                div()
+                                    .text_size(px(12.5))
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_color(rgb(p.accent))
+                                    .child(format!("Выбрано правил: {selected_count}")),
+                            )
+                            .child(
+                                btn_ghost("bulk-rules-select-all", "Выбрать все", None, p)
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.select_all_visible_rules(cx);
+                                        cx.notify();
+                                    })),
+                            )
+                            .child(btn_ghost("bulk-rules-clear", "Снять", None, p).on_click(
+                                cx.listener(|this, _, _, cx| {
+                                    this.selected_rules.clear();
+                                    this.selection_anchor = None;
+                                    this.drag_selecting = false;
+                                    cx.notify();
+                                }),
+                            )),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap_1p5()
+                            .child(
+                                btn_primary(
+                                    "bulk-rules-enable",
+                                    format!("Включить ({selected_count})"),
+                                    Some(I::Check),
+                                    p,
+                                )
+                                .h(px(28.))
+                                .on_click(cx.listener(
+                                    |this, _, _, cx| {
+                                        this.set_selected_rules_enabled(true);
+                                        cx.notify();
+                                    },
+                                )),
+                            )
+                            .child(
+                                btn_soft(
+                                    "bulk-rules-disable",
+                                    format!("Отключить ({selected_count})"),
+                                    Some(I::Ban),
+                                    p,
+                                )
+                                .h(px(28.))
+                                .on_click(cx.listener(
+                                    |this, _, _, cx| {
+                                        this.set_selected_rules_enabled(false);
+                                        cx.notify();
+                                    },
+                                )),
+                            )
+                            .child(
+                                btn_danger(
+                                    "bulk-rules-delete",
+                                    format!("Удалить ({selected_count})"),
+                                    Some(I::Trash),
+                                    p,
+                                )
+                                .h(px(28.))
+                                .on_click(cx.listener(
+                                    |this, _, w, cx| {
+                                        this.confirm_delete_selected_rules(w, cx);
+                                    },
+                                )),
+                            ),
+                    ),
+            );
+        }
+
+        if !apps && self.rule_filter == RuleFilter::Blocklists {
+            use rivet_policy::{BlocklistCategory, BlocklistMode};
+            let blocklist_row = |id_prefix: &'static str,
+                                 title: &'static str,
+                                 desc: &'static str,
+                                 cat: BlocklistCategory,
+                                 current: BlocklistMode,
+                                 cx: &mut Context<Self>| {
+                let mut seg = div()
+                    .flex()
+                    .items_center()
+                    .gap_0p5()
+                    .p(px(3.))
+                    .rounded_lg()
+                    .bg(rgb(p.segment_bg));
+                for (idx, mode) in [
+                    BlocklistMode::Disabled,
+                    BlocklistMode::Allow,
+                    BlocklistMode::Block,
+                ]
+                .into_iter()
+                .enumerate()
+                {
+                    seg = seg.child(
+                        seg_item((id_prefix, idx), mode.label(), current == mode, p).on_click(
+                            cx.listener(move |this, _, _, cx| {
+                                this.model.apply_blocklist(cat, mode);
+                                this.notice = format!("Блоклист обновлён ({})", mode.label());
+                                cx.notify()
+                            }),
+                        ),
+                    );
+                }
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .gap_4()
+                    .py_2()
+                    .border_t_1()
+                    .border_color(rgb(p.border_subtle))
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .gap_0p5()
+                            .child(
+                                div()
+                                    .text_size(px(13.))
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .text_color(rgb(p.text))
+                                    .child(title),
+                            )
+                            .child(
+                                div()
+                                    .text_size(px(11.5))
+                                    .text_color(rgb(p.text_muted))
+                                    .child(desc),
+                            ),
+                    )
+                    .child(seg)
+            };
+            list_pane = list_pane.child(
+                div()
+                    .flex_shrink_0()
+                    .flex()
+                    .flex_col()
+                    .gap_1()
+                    .px_5()
+                    .py_3()
+                    .bg(rgb(p.surface))
+                    .border_b_1()
+                    .border_color(rgb(p.border))
+                    .when(self.settings.show_section_hints, |d| {
+                        d.child(
+                            div()
+                                .text_size(px(12.))
+                                .text_color(rgb(p.text_muted))
+                                .pb_1()
+                                .child("Встроенные наборы IP-адресов (как Blocklist в simplewall). Включение режима «Блокировать» или «Разрешить» добавляет соответствующие правила в профиль."),
+                        )
+                    })
+                    .child(blocklist_row(
+                        "bl-spy",
+                        "Телеметрия (Spyware)",
+                        "Узлы телеметрии DiagTrack и отчётов об ошибках Watson",
+                        BlocklistCategory::Spyware,
+                        self.model.blocklist_mode(BlocklistCategory::Spyware),
+                        cx,
+                    ))
+                    .child(blocklist_row(
+                        "bl-upd",
+                        "Центр обновления Windows",
+                        "Контроль сетевого доступа Windows Update и Delivery Optimization",
+                        BlocklistCategory::WindowsUpdate,
+                        self.model.blocklist_mode(BlocklistCategory::WindowsUpdate),
+                        cx,
+                    ))
+                    .child(blocklist_row(
+                        "bl-ext",
+                        "Дополнительные узлы (Extra)",
+                        "IP-диапазоны рекламы и отслеживания",
+                        BlocklistCategory::Extra,
+                        self.model.blocklist_mode(BlocklistCategory::Extra),
+                        cx,
+                    )),
+            );
+        }
+
+        if !apps {
+            let now = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .ok()
+                .map(|d| d.as_secs());
+            let diags = self.model.diagnostics(now);
+            if !diags.is_empty() {
+                list_pane = list_pane.child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap_2()
+                        .px_4()
+                        .h(px(34.))
+                        .flex_shrink_0()
+                        .bg(rgb(p.amber_soft))
+                        .border_b_1()
+                        .border_color(rgb(p.amber_border))
+                        .text_size(px(12.))
+                        .text_color(rgb(p.amber))
+                        .child(dot(p.amber))
+                        .child(format!(
+                            "Диагностика ({}): {}",
+                            diags.len(),
+                            diags[0].message
+                        )),
+                );
+            }
+        }
+
+        list_pane = list_pane
+            .when(empty, |v| {
+                v.child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .items_center()
+                        .justify_center()
+                        .gap_2()
+                        .py_8()
+                        .text_color(rgb(p.text_muted))
+                        .child(icon(I::Search, p.text_muted))
+                        .child(if !apps && self.rule_filter == RuleFilter::Blocklists {
+                            "Включите нужный блоклист выше, чтобы добавить его правила в профиль"
+                        } else if filtered {
+                            "Нет записей по текущему фильтру"
+                        } else if apps {
+                            "В профиле пока нет приложений"
+                        } else {
+                            "В профиле пока нет правил"
+                        })
+                        .when(
+                            filtered
+                                && !(self.tab == Tab::Rules
+                                    && self.rule_filter == RuleFilter::Blocklists),
+                            |e| {
+                                e.child(
+                                    btn_soft("clear-filters", "Сбросить фильтры", None, p)
+                                        .on_click(cx.listener(|this, _, w, cx| {
+                                            this.app_filter = AppFilter::All;
+                                            this.rule_filter = RuleFilter::All;
+                                            this.clear_search(w, cx);
+                                            cx.notify()
+                                        })),
+                                )
+                            },
+                        ),
+                )
+            })
+            .child(scroll_list(
+                list,
+                if apps {
+                    &self.scroll.apps
+                } else {
+                    &self.scroll.rules
+                },
+            ));
+
+        let mut controls = Some(controls);
+        let left_pane = div()
+            .flex()
+            .flex_col()
+            .flex_1()
+            .min_w_0()
+            .min_h_0()
+            .when(!compact, |d| d.child(controls.take().unwrap()))
+            .child(list_pane);
+
+        let mut split = div().flex().flex_1().min_h_0().child(left_pane);
+        if self.inspector_open
+            && let Some(insp) = self.inspector_panel(cx)
+        {
+            split = split.child(insp);
+        }
+        div()
+            .flex()
+            .flex_col()
+            .flex_1()
+            .min_h_0()
+            .children(controls)
+            .child(split)
+    }
+}
+
+fn newest_first(group: &mut [(String, usize)], doc: &rivet_core::Document) {
+    group.sort_by_key(|(_, i)| {
+        std::cmp::Reverse((
+            doc.added.get(&doc.apps[*i]).copied().unwrap_or_default(),
+            *i,
+        ))
+    })
+}
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn dates_beat_import_order_and_ties_use_latest_position() {
+        let mut model = super::Model::new(
+            rivet_import::parse(include_bytes!("../../../fixtures/desktop.xml")).unwrap(),
+        );
+        let doc = &mut model.doc;
+        doc.added.insert(doc.apps[0].clone(), 10);
+        doc.added.insert(doc.apps[2].clone(), 10);
+        doc.added.insert(doc.apps[1].clone(), 9);
+        let mut rows: Vec<_> = (0..4).map(|i| (String::new(), i)).collect();
+        super::newest_first(&mut rows, doc);
+        assert_eq!(rows.iter().map(|r| r.1).collect::<Vec<_>>(), [2, 0, 1, 3]);
+    }
+    #[test]
+    fn access_follows_active_exceptions() {
+        assert_eq!(super::access_label(false, 0), "По умолчанию");
+        assert_eq!(super::access_label(false, 1), "По правилам");
+        assert_eq!(super::access_label(true, 1), "Разрешено");
+    }
+}
