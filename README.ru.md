@@ -18,23 +18,35 @@
 -------
 
 <p align="center">
-	<img src="images/rivetwall-apps.png" alt="Приложения в Rivetwall с трёхпозиционным доступом и настройками по зонам" />
+	<picture>
+		<source media="(prefers-color-scheme: dark)" srcset="images/rivetwall-apps-dark.png" />
+		<source media="(prefers-color-scheme: light)" srcset="images/rivetwall-apps-light.png" />
+		<img src="images/rivetwall-apps-light.png" alt="Приложения в Rivetwall с трёхпозиционным доступом и настройками по зонам" />
+	</picture>
 </p>
 
 <details>
-<summary>Ещё скриншоты (правила, редактор, настройки и MCP)</summary>
+<summary>Ещё скриншоты — светлая и тёмная темы (приложения, правила, редактор, настройки, MCP)</summary>
 
-#### Правила
-![Правила Rivetwall: пользовательские, системные и блоклисты](images/rivetwall-rules.png)
+#### Приложения (Светлая / Тёмная)
+![Приложения Rivetwall — светлая тема](images/rivetwall-apps-light.png)
+![Приложения Rivetwall — тёмная тема](images/rivetwall-apps-dark.png)
 
-#### Редактор правила
-![Настройка правила с живой диагностикой](images/rivetwall-editor.png)
+#### Правила (Светлая / Тёмная)
+![Правила Rivetwall — светлая тема](images/rivetwall-rules-light.png)
+![Правила Rivetwall — тёмная тема](images/rivetwall-rules-dark.png)
 
-#### Настройки
-![Настройки Rivetwall по разделам с поиском](images/rivetwall-settings.png)
+#### Редактор правила (Светлая / Тёмная)
+![Редактор правила Rivetwall — светлая тема](images/rivetwall-editor-light.png)
+![Редактор правила Rivetwall — тёмная тема](images/rivetwall-editor-dark.png)
 
-#### Доступ для ИИ (MCP)
-![Встроенный MCP-сервер и переключатель режима Read-Write](images/rivetwall-settings-mcp.png)
+#### Настройки (Светлая / Тёмная)
+![Настройки Rivetwall — светлая тема](images/rivetwall-settings-light.png)
+![Настройки Rivetwall — тёмная тема](images/rivetwall-settings-dark.png)
+
+#### Доступ для ИИ / MCP (Светлая / Тёмная)
+![Настройки MCP Rivetwall — светлая тема](images/rivetwall-mcp-light.png)
+![Настройки MCP Rivetwall — тёмная тема](images/rivetwall-mcp-dark.png)
 
 </details>
 

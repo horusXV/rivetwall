@@ -18,23 +18,35 @@
 -------
 
 <p align="center">
-	<img src="images/rivetwall-apps.png" alt="Rivetwall Apps view with 3-state access control and per-zone permissions" />
+	<picture>
+		<source media="(prefers-color-scheme: dark)" srcset="images/rivetwall-apps-dark.png" />
+		<source media="(prefers-color-scheme: light)" srcset="images/rivetwall-apps-light.png" />
+		<img src="images/rivetwall-apps-light.png" alt="Rivetwall Apps view with 3-state access control and per-zone permissions" />
+	</picture>
 </p>
 
 <details>
-<summary>More screenshots (rules, editor, settings, and MCP)</summary>
+<summary>More screenshots — Light &amp; Dark themes (apps, rules, editor, settings, MCP)</summary>
 
-#### Rules
-![Rivetwall Rules view with user, system, and blocklist tabs](images/rivetwall-rules.png)
+#### Apps (Light / Dark)
+![Rivetwall Apps — Light theme](images/rivetwall-apps-light.png)
+![Rivetwall Apps — Dark theme](images/rivetwall-apps-dark.png)
 
-#### Rule editor
-![Configuring a scoped rule with live diagnostics](images/rivetwall-editor.png)
+#### Rules (Light / Dark)
+![Rivetwall Rules — Light theme](images/rivetwall-rules-light.png)
+![Rivetwall Rules — Dark theme](images/rivetwall-rules-dark.png)
 
-#### Settings
-![Categorized Rivetwall Settings with search](images/rivetwall-settings.png)
+#### Rule Editor (Light / Dark)
+![Rivetwall Rule Editor — Light theme](images/rivetwall-editor-light.png)
+![Rivetwall Rule Editor — Dark theme](images/rivetwall-editor-dark.png)
 
-#### AI Access (MCP)
-![Built-in MCP server settings with opt-in Read-Write toggle](images/rivetwall-settings-mcp.png)
+#### Settings (Light / Dark)
+![Rivetwall Settings — Light theme](images/rivetwall-settings-light.png)
+![Rivetwall Settings — Dark theme](images/rivetwall-settings-dark.png)
+
+#### AI Access / MCP (Light / Dark)
+![Rivetwall MCP Settings — Light theme](images/rivetwall-mcp-light.png)
+![Rivetwall MCP Settings — Dark theme](images/rivetwall-mcp-dark.png)
 
 </details>
 
