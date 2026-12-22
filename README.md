@@ -8,80 +8,84 @@
 </p>
 
 <p align="center">
-	<i>Современный форк <a href="https://github.com/henrypp/simplewall">simplewall</a> на Rust и GPUI для Windows Filtering Platform (WFP).</i>
+	<i>A modern Rust &amp; GPUI fork of <a href="https://github.com/henrypp/simplewall">simplewall</a> for Windows Filtering Platform (WFP).</i>
+</p>
+
+<p align="center">
+	<b>English</b> · <a href="README.ru.md">Русский</a>
 </p>
 
 -------
 
 <p align="center">
-	<img src="images/rivetwall-light.png" alt="Приложения в светлой теме Rivetwall с настройками доступа по зонам" />
+	<img src="images/rivetwall-light.png" alt="Rivetwall Apps view in light theme with per-zone access controls" />
 </p>
 
 <details>
-<summary>Ещё скриншоты (правила, редактор и настройки)</summary>
+<summary>More screenshots (rules, editor, and settings)</summary>
 
-#### Правила
-![Правила Rivetwall и параметры выбранного правила](images/rivetwall-rules.png)
+#### Rules
+![Rivetwall Rules view and selected rule details](images/rivetwall-rules.png)
 
-#### Редактор правила
-![Настройка правила для приложения и адреса](images/rivetwall-editor.png)
+#### Rule editor
+![Configuring a scoped rule for an application and endpoint](images/rivetwall-editor.png)
 
-#### Настройки
-![Настройки Rivetwall](images/rivetwall-settings.png)
+#### Settings
+![Rivetwall Settings](images/rivetwall-settings.png)
 
 </details>
 
-### Описание
-**Rivetwall** — форк [simplewall](https://github.com/henrypp/simplewall), полностью переписанный на **Rust** с интерфейсом на **GPUI**. Включает базовую функциональность simplewall по настройке [Windows Filtering Platform (WFP)](https://learn.microsoft.com/en-us/windows/win32/fwp/windows-filtering-platform-start-page) и добавляет современные инструменты контроля трафика, диагностики и интеграции с ИИ.
+### Description
+**Rivetwall** is a fork of [simplewall](https://github.com/henrypp/simplewall) rewritten from scratch in **Rust** with a **GPUI** interface. It includes simplewall's core functionality for configuring [Windows Filtering Platform (WFP)](https://learn.microsoft.com/en-us/windows/win32/fwp/windows-filtering-platform-start-page) and adds modern traffic control, diagnostics, and AI integration features.
 
 ### Nota bene
-Как и simplewall, Rivetwall **не является** оболочкой над встроенным Брандмауэром Windows и не взаимодействует с ним. Приложение работает напрямую через Windows Filtering Platform (WFP) — системный API фильтрации сетевого трафика Windows.
+Like simplewall, Rivetwall is **not** a UI over Windows Firewall and does not interact with it in any way. It works directly over Windows Filtering Platform (WFP) — the built-in Windows API and system services for network filtering.
 
-### Что нового по сравнению с simplewall
-*(Базовые возможности simplewall уже входят в Rivetwall и ниже не повторяются.)*
+### What's new compared to simplewall
+*(Core simplewall features are already included in Rivetwall and are not repeated below.)*
 
-- **Переписан на Rust с интерфейсом GPUI:** аппаратное ускорение, светлая/тёмная/системная тема Windows, настройка акцентного цвета (включая системный), настройки по разделам с живым поиском (`Ctrl+F`), защита от запуска второго экземпляра.
-- **Контроль доступа по сетевым зонам:** независимые решения (`Авто / Да / Нет`) для `localhost`, `LAN`, `Link-Local`, `VPN / CGNAT` и `WAN` без создания ручных правил, плюс трёхпозиционный общий доступ (`Разрешить | По умолч. | Запретить`) с явным статусом «Заблокировано».
-- **Сетевые режимы поверх правил:** быстрое переключение профилей *Обычный*, *Публичная сеть* (блок всех входящих), *Только VPN* (блок прямого WAN) и *Офлайн* (полная блокировка) из настроек и меню трея.
-- **Встроенный MCP-сервер для нейросетей:** подключение ИИ-ассистентов (T3 Code, Claude Desktop, Cursor, Codex и др.) по `stdio` JSON-RPC 2.0:
-  - По умолчанию **строго на чтение** (10 инструментов: обзор WFP, приложения, зоны, правила, соединения, журнал блокировок, симуляция соединений, диагностика, системный инвентарь, история версий).
-  - Опциональный переключатель **Read-Write** в *Настройки → Доступ для ИИ (MCP)* (выключен по умолчанию, включается на страх и риск пользователя) — открывает 7 инструментов изменения с автосохранением ревизии для отката.
-- **Монитор активных соединений:** все состояния TCP и UDP в реальном времени, скорости `↓ / ↑` и общий трафик по каждому соединению (`GetPerTcpConnectionEStats`), зона сети, живой вердикт политики и **IPCheck** (страна, флаг, провайдер/ASN).
-- **Умные уведомления о блокировках:** группировка по паре *(приложение, зона)*, отображение родительского процесса (`↳ parent.exe`), прокручиваемый список заблокированных адресов, быстрые точечные правила (*Только адрес:порт*, *Только \*:порт*, кнопка создания правила), отключаемый мягкий звук и тихий режим в полноэкранных приложениях.
-- **Отдельный «Лог пакетов» и настраиваемые таблицы:** неагрегированный поток пакетов WFP, локальное время Windows, иконки `.exe`, подписи известных портов (`https`, `dns`, `mdns`, `rdp` и др.), сортировка, настройка столбцов, экспорт в CSV/JSON и ротация `events.log`.
-- **Автосохранение и история версий в SQLite:** изменения сохраняются автоматически, каждая ревизия содержит краткий список отличий и восстанавливается в один клик. Поддерживается импорт профилей simplewall (`profile.xml` и `.swc`).
-- **Проверка доступа и живая диагностика:** симулятор соединений без отправки пакетов (показывает точное правило/зону и причину решения) + автоматический поиск дубликатов, перекрытых правил, истёкших таймеров и отсутствующих `.exe` на диске.
-- **Расширенный каталог системных правил:** 40 защищённых системных правил (включая ICMPv4/ICMPv6, раздельные IMAP/POP3/SMTP, DoT, QUIC, SSH, FTP, WireGuard, OpenVPN, STUN/WebRTC) и очистка отсутствующих приложений/всех таймеров в один клик.
-- **Прямое обновление из приложения:** одна кнопка *Проверить → Обновить* со скачиванием EXE, проверкой SHA-256, заменой бинарника, перезапуском и откатом при ошибке.
+- **Rewritten in Rust with a GPUI interface:** hardware-accelerated UI, Light / Dark / Windows system theme, customizable accent color (including Windows accent), categorized settings with live search (`Ctrl+F`), and single-instance protection.
+- **Per-zone access control:** independent decisions (`Auto / Allow / Block`) for `localhost`, `LAN`, `Link-Local`, `VPN / CGNAT`, and `WAN` without creating custom rules, plus a 3-state general access control (`Allow | Default | Block`) with an explicit `Blocked` state.
+- **Network restriction profiles on top of rules:** instant switching between *Standard*, *Public* (blocks all inbound traffic), *VPN Only* (blocks direct WAN), and *Offline* (emergency full block) from Settings or the system tray menu.
+- **Built-in MCP server for AI assistants:** connect MCP clients (T3 Code, Claude Desktop, Cursor, Codex, etc.) over `stdio` JSON-RPC 2.0:
+  - **Strictly read-only by default** (10 tools: WFP overview, apps, zones, rules, live connections, blocked events, connection simulator, diagnostics, system inventory, and profile history).
+  - Optional **Read-Write** toggle in *Settings → AI Access (MCP)* (disabled by default, enabled at the user's own risk) exposing 7 write tools with automatic profile revision snapshots for rollback.
+- **Live Connections monitor:** all TCP states and UDP sockets in real time, per-connection `↓ / ↑` speeds and total traffic (`GetPerTcpConnectionEStats`), network zone, live policy verdict, and **IPCheck** (country, flag, ISP/ASN).
+- **Smart block notifications:** grouped by *(app, zone)*, shows parent process (`↳ parent.exe`), scrollable list of blocked endpoints, quick scoped rules (*Address:port only*, *\*:port only*, rule creation button), optional subtle notification sound, and silent mode in fullscreen apps/games.
+- **Dedicated Packet Log & customizable tables:** unaggregated WFP packet stream, Windows local time, `.exe` icons, well-known port labels (`https`, `dns`, `mdns`, `rdp`, etc.), sorting, per-table column visibility, CSV/JSON export, and `events.log` rotation.
+- **Autosave & SQLite profile history:** edits save automatically; each revision includes a concise change summary and one-click rollback. Supports importing simplewall profiles (`profile.xml` and `.swc`).
+- **Access simulator & live diagnostics:** test hypothetical connections without sending packets (shows the exact matching rule/zone and reason) plus automatic detection of duplicate rules, shadowed rules, expired timers, and missing `.exe` files on disk.
+- **Expanded system rules catalog:** 40 protected system rules (including ICMPv4/ICMPv6, separate IMAP/POP3/SMTP, DoT, QUIC, SSH, FTP, WireGuard, OpenVPN, STUN/WebRTC) and one-click cleanup for missing apps and all active timers.
+- **Direct in-app updates:** a single *Check → Update* button that downloads the standalone executable, verifies SHA-256, replaces itself, restarts, and rolls back on failure.
 
-### Системные требования
+### System requirements
 - Windows 10 / 11 (x64)
-- Права администратора для управления фильтрами WFP
+- Administrator rights to manage WFP filters
 
-### Установка и обновление
-Скачайте установщик или портативную сборку на странице [Releases](https://github.com/horusXV/rivetwall/releases):
+### Installation & updates
+Download the installer or portable archive from [Releases](https://github.com/horusXV/rivetwall/releases):
 
-- `Rivetwall-X.Y.Z-setup.exe` — установщик Windows x64
-- `Rivetwall-X.Y.Z-win64-portable.zip` — портативная версия (`Rivetwall.exe` + `rivet-cli.exe`)
-- `Rivetwall-X.Y.Z-win64.exe` — отдельный исполняемый файл (используется автообновлением)
+- `Rivetwall-X.Y.Z-setup.exe` — Windows x64 installer
+- `Rivetwall-X.Y.Z-win64-portable.zip` — portable bundle (`Rivetwall.exe` + `rivet-cli.exe`)
+- `Rivetwall-X.Y.Z-win64.exe` — standalone executable (used by the built-in updater)
 
-При включении защиты доступны два режима:
-- **Постоянный режим** — фильтры сохраняются после перезагрузки до ручного отключения.
-- **Временный режим** — фильтры сбрасываются после перезагрузки Windows.
+When enabling protection, two modes are available:
+- **Permanent mode** — filters persist across reboots until manually disabled.
+- **Temporary mode** — filters are cleared on the next Windows reboot.
 
-Для обновления откройте **Настройки → Обновления** и нажмите **Проверить** (при наличии новой версии кнопка сменится на **Обновить**).
+To update from inside the app, open **Settings → Updates** and click **Check** (if a newer version is available, the button changes to **Update**).
 
-### Удаление
-Как и в simplewall, удаление программы не снимает уже установленные постоянные фильтры WFP автоматически. Чтобы удалить все фильтры Rivetwall, нажмите **Отключить защиту** в главном окне или **Очистить WFP** в *Настройки → Профиль и обслуживание*.
+### Uninstall
+Like simplewall, uninstalling Rivetwall does not automatically remove permanent WFP filters. To remove all filters created by Rivetwall, click **Disable protection** in the main window or **Clean WFP** under *Settings → Profile & Maintenance*.
 
-### Командная строка и MCP
+### Command line & MCP
 ```text
-Rivetwall.exe --mcp                         # запустить MCP-сервер по stdio
-Rivetwall.exe --no-uac [путь\к\профилю.xml] # запустить без повышения прав (режим просмотра)
-rivet-cli.exe mcp                           # консольный запуск MCP-сервера по stdio
+Rivetwall.exe --mcp                         # run the MCP server over stdio
+Rivetwall.exe --no-uac [path\to\profile.xml] # launch without elevation (preview mode)
+rivet-cli.exe mcp                           # console MCP server over stdio
 ```
 
-Пример подключения в MCP-клиенте (T3 Code, Claude Desktop, Cursor, Codex):
+Example MCP client configuration (T3 Code, Claude Desktop, Cursor, Codex):
 
 ```json
 {
@@ -94,14 +98,14 @@ rivet-cli.exe mcp                           # консольный запуск 
 }
 ```
 
-### Сборка из исходников
-Требуется Windows 10/11 (x64) и Rust toolchain (см. [rust-toolchain.toml](rust-toolchain.toml)):
+### Building from source
+Requires Windows 10/11 (x64) and the Rust toolchain (see [rust-toolchain.toml](rust-toolchain.toml)):
 
 ```powershell
 cargo build --release -p rivet-ui -p rivet-cli
 ```
 
-Сборка установщика ([Inno Setup 6](https://jrsoftware.org/isinfo.php)) и отдельного EXE для автообновления:
+Building the installer ([Inno Setup 6](https://jrsoftware.org/isinfo.php)) and standalone updater binary:
 
 ```powershell
 iscc installer\rivetwall.iss
@@ -110,18 +114,18 @@ iscc installer\rivetwall.iss
 
 ### FAQ
 
-#### Q: Продолжают ли фильтры работать, если закрыть Rivetwall?
-A: Да. В постоянном режиме установленные фильтры WFP работают в ядре Windows даже после выхода из приложения. По умолчанию нажатие крестика сворачивает окно в трей (настраивается в *Настройки → Окно и автозапуск*).
+#### Q: Are connections still blocked when Rivetwall is closed?
+A: Yes. In permanent mode, installed WFP filters stay active in the Windows kernel even after Rivetwall exits. By default, clicking the close button minimizes the window to the system tray (configurable in *Settings → Window & Autostart*).
 
-#### Q: Безопасно ли использовать Rivetwall вместе с Брандмауэром Windows?
-A: Да. Они работают независимо друг от друга, отключать Брандмауэр Windows не требуется.
+#### Q: Is it safe to use Rivetwall alongside Windows Firewall?
+A: Yes. They operate independently, so you do not need to disable Windows Firewall.
 
-#### Q: Как откатить случайное изменение правил (в том числе сделанное нейросетью через MCP)?
-A: Откройте **Настройки → Профиль и обслуживание → Версии**, выберите нужную ревизию, сравните отличия и восстановите её.
+#### Q: How do I roll back an accidental rule change (including changes made via MCP)?
+A: Open **Settings → Profile & Maintenance → Versions**, pick a previous revision, inspect the diff, and restore it.
 
-#### Q: Как посмотреть все установленные фильтры WFP в системе?
+#### Q: How can I inspect all installed WFP filters in Windows?
 <details>
-<summary>Выгрузить фильтры и состояние WFP через netsh (от имени администратора):</summary>
+<summary>Dump WFP filters and state using netsh (as Administrator):</summary>
 
 ```bat
 cd /d %USERPROFILE%\Desktop
@@ -133,4 +137,5 @@ netsh wfp show state
 
 ---
 
-Основано на [henrypp/simplewall](https://github.com/henrypp/simplewall). Распространяется под лицензией [GPL-3.0](LICENSE).
+Based on [henrypp/simplewall](https://github.com/henrypp/simplewall). Licensed under [GPL-3.0](LICENSE).  
+For Rivetwall issues and questions, please use [this repository's Issues](https://github.com/horusXV/rivetwall/issues) rather than `henrypp/simplewall`.
