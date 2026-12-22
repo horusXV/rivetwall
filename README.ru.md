@@ -78,6 +78,19 @@
 - Права администратора для управления фильтрами WFP
 
 ### Установка и обновление
+
+#### Winget
+```powershell
+winget install horusXV.Rivetwall
+```
+
+#### Scoop
+```powershell
+scoop bucket add rivetwall https://github.com/horusXV/rivetwall
+scoop install rivetwall/rivetwall
+```
+
+#### Скачать вручную
 Скачайте установщик или портативную сборку на странице [Releases](https://github.com/horusXV/rivetwall/releases):
 
 - `Rivetwall-X.Y.Z-setup.exe` — установщик Windows x64

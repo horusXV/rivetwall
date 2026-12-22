@@ -76,6 +76,19 @@ Like simplewall, Rivetwall is **not** a UI over Windows Firewall and does not in
 - Administrator rights to manage WFP filters
 
 ### Installation & updates
+
+#### Winget
+```powershell
+winget install horusXV.Rivetwall
+```
+
+#### Scoop
+```powershell
+scoop bucket add rivetwall https://github.com/horusXV/rivetwall
+scoop install rivetwall/rivetwall
+```
+
+#### Manual download
 Download the installer or portable archive from [Releases](https://github.com/horusXV/rivetwall/releases):
 
 - `Rivetwall-X.Y.Z-setup.exe` — Windows x64 installer
