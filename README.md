@@ -152,5 +152,4 @@ netsh wfp show state
 
 ---
 
-Based on [henrypp/simplewall](https://github.com/henrypp/simplewall). Licensed under [GPL-3.0](LICENSE).  
-For Rivetwall issues and questions, please use [this repository's Issues](https://github.com/horusXV/rivetwall/issues) rather than `henrypp/simplewall`.
+Based on [henrypp/simplewall](https://github.com/henrypp/simplewall). Licensed under [GPL-3.0](LICENSE).
