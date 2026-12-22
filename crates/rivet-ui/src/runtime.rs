@@ -17,14 +17,17 @@ impl Grant {
     pub fn label(&self) -> String {
         self.deadline
             .map(|d| {
-                format!(
-                    "{} мин",
-                    d.saturating_duration_since(Instant::now())
-                        .as_secs()
-                        .div_ceil(60)
-                )
+                let mins = d
+                    .saturating_duration_since(Instant::now())
+                    .as_secs()
+                    .div_ceil(60);
+                if i18n::is_en() {
+                    format!("{mins} min")
+                } else {
+                    format!("{mins} мин")
+                }
             })
-            .unwrap_or_else(|| "До выхода".into())
+            .unwrap_or_else(|| i18n::t("До выхода", "Until exit").into())
     }
 }
 pub fn debug_log_path() -> Option<std::path::PathBuf> {
@@ -194,17 +197,25 @@ impl Desktop {
         } else {
             self.timers
                 .retain(|key, _| !rivet_policy::same_app(key, path));
-            self.notice = format!("Таймер отменён · {}", basename(path));
+            self.notice = if i18n::is_en() {
+                format!("Timer cancelled · {}", basename(path))
+            } else {
+                format!("Таймер отменён · {}", basename(path))
+            };
         }
         cx.notify();
     }
 
     pub fn grant(&mut self, path: &str, minutes: u64) -> Result<(), String> {
         if !self.filtering {
-            return Err("Сначала включите защиту".into());
+            return Err(i18n::t("Сначала включите защиту", "Enable protection first").into());
         }
         if self.timer_for(path).is_some() {
-            return Err("Сначала отмените текущий таймер".into());
+            return Err(i18n::t(
+                "Сначала отмените текущий таймер",
+                "Cancel the active timer first",
+            )
+            .into());
         }
         if self
             .model
@@ -213,7 +224,11 @@ impl Desktop {
             .iter()
             .any(|a| rivet_policy::same_app(a, path))
         {
-            return Err("Общий доступ уже разрешён".into());
+            return Err(i18n::t(
+                "Общий доступ уже разрешён",
+                "General access is already allowed",
+            )
+            .into());
         }
         let processes = if minutes == 0 {
             Some(rivet_windows::RunningApp::capture(path)?)
@@ -229,7 +244,11 @@ impl Desktop {
                 processes,
             },
         );
-        self.notice = format!("Временный доступ · {}", basename(path));
+        self.notice = if i18n::is_en() {
+            format!("Temporary access · {}", basename(path))
+        } else {
+            format!("Временный доступ · {}", basename(path))
+        };
         Ok(())
     }
     pub fn sync_subscription(&mut self) {
@@ -242,7 +261,13 @@ impl Desktop {
         } else if self.event_sub.is_none() {
             match rivet_windows::wfp_events::NetEventSubscription::start(1024) {
                 Ok(s) => self.event_sub = Some(s),
-                Err(e) => self.notice = format!("Нет подписки WFP · {e}"),
+                Err(e) => {
+                    self.notice = if i18n::is_en() {
+                        format!("WFP event subscription unavailable · {e}")
+                    } else {
+                        format!("Нет подписки WFP · {e}")
+                    }
+                }
             }
         }
     }
@@ -275,7 +300,11 @@ impl Desktop {
             return;
         }
         if self.model.dirty() {
-            self.notice = "Сканирование прервано из-за ошибки автосохранения".into();
+            self.notice = i18n::t(
+                "Сканирование прервано из-за ошибки автосохранения",
+                "Rescan cancelled due to autosave error",
+            )
+            .into();
             return;
         }
         let plan = compile_live(&self.model.policy, self.settings.ipcheck_enabled);
@@ -284,7 +313,11 @@ impl Desktop {
         }) {
             Ok(report) => {
                 self.applied = Some(self.model.policy.clone());
-                format!("Обновлено фильтров: {}", report.added)
+                if i18n::is_en() {
+                    format!("Filters refreshed: {}", report.added)
+                } else {
+                    format!("Обновлено фильтров: {}", report.added)
+                }
             }
             Err(e) => e,
         };

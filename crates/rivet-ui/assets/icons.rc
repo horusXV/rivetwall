@@ -3,8 +3,8 @@
 3 ICON "assets/inactive.ico"
 
 1 VERSIONINFO
-FILEVERSION 1,0,4,0
-PRODUCTVERSION 1,0,4,0
+FILEVERSION 1,1,0,0
+PRODUCTVERSION 1,1,0,0
 FILEFLAGSMASK 0x3fL
 FILEFLAGS 0x0L
 FILEOS 0x40004L
@@ -17,12 +17,12 @@ BEGIN
         BEGIN
             VALUE "CompanyName", "horusXV"
             VALUE "FileDescription", "Rivetwall - Windows Filtering Platform Firewall"
-            VALUE "FileVersion", "1.0.4.0"
+            VALUE "FileVersion", "1.1.0.0"
             VALUE "InternalName", "Rivetwall"
-            VALUE "LegalCopyright", "Copyright (c) 2026 sindikatZX (GPL-3.0)"
+            VALUE "LegalCopyright", "Copyright (c) 2026 horusXV (GPL-3.0)"
             VALUE "OriginalFilename", "Rivetwall.exe"
             VALUE "ProductName", "Rivetwall"
-            VALUE "ProductVersion", "1.0.4"
+            VALUE "ProductVersion", "1.1.0"
         END
     END
     BLOCK "VarFileInfo"

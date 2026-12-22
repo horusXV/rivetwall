@@ -57,7 +57,7 @@ Like simplewall, Rivetwall is **not** a UI over Windows Firewall and does not in
 ### What's new compared to simplewall
 *(Core simplewall features are already included in Rivetwall and are not repeated below.)*
 
-- **Rewritten in Rust with a GPUI interface:** hardware-accelerated UI, Light / Dark / Windows system theme, customizable accent color (including Windows accent), categorized settings with live search (`Ctrl+F`), and single-instance protection.
+- **Rewritten in Rust with a GPUI interface:** hardware-accelerated UI, Light / Dark / Windows system theme, customizable accent color (including Windows accent), **full English & Russian localization** (`System / Русский / English` with instant live switching), categorized settings with live search (`Ctrl+F`), and single-instance protection.
 - **Per-zone access control:** independent decisions (`Auto / Allow / Block`) for `localhost`, `LAN`, `Link-Local`, `VPN / CGNAT`, and `WAN` without creating custom rules, plus a 3-state general access control (`Allow | Default | Block`) with an explicit `Blocked` state.
 - **Network restriction profiles on top of rules:** instant switching between *Standard*, *Public* (blocks all inbound traffic), *VPN Only* (blocks direct WAN), and *Offline* (emergency full block) from Settings or the system tray menu.
 - **Built-in MCP server for AI assistants:** connect MCP clients (T3 Code, Claude Desktop, Cursor, Codex, etc.) over `stdio` JSON-RPC 2.0:
