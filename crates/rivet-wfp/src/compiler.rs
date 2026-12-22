@@ -1050,4 +1050,42 @@ mod wan_zone_tests {
             assert_eq!(in_wan, is_wan, "IPv6 mismatch for {ip}");
         }
     }
+
+    #[test]
+    fn unknown_app_is_strictly_blocked_on_default_profile() {
+        let mut policy = Policy::default();
+        // Enable all default-on system rules just like a fresh Rivetwall profile.
+        for (rule, enabled) in rivet_policy::system_rules() {
+            if enabled {
+                policy.rules.push(rule);
+            }
+        }
+        let plan = compile(&policy);
+        let unknown = r"C:\Users\Test\Downloads\UnknownApp.exe";
+        for (dir, proto, addr) in [
+            (Direction::Out, 6, "1.1.1.1:443"),
+            (Direction::Out, 6, "93.184.216.34:80"),
+            (Direction::Out, 17, "8.8.8.8:53"),
+            (Direction::Out, 17, "142.250.74.14:443"),
+            (Direction::Out, 6, "[2606:4700:4700::1111]:443"),
+            (Direction::In, 6, "203.0.113.5:8080"),
+            (Direction::In, 17, "[2001:db8::1]:5353"),
+        ] {
+            let flow = Flow {
+                app: unknown,
+                direction: dir,
+                protocol: proto,
+                remote: addr.parse().unwrap(),
+            };
+            let matched = plan
+                .evaluate(&flow)
+                .expect("default block filter must match");
+            assert_eq!(
+                matched.action,
+                Action::Block,
+                "Unknown app must be blocked for {dir:?} proto={proto} {addr}"
+            );
+            assert_eq!(matched.source, FilterSource::DefaultBlock);
+        }
+    }
 }

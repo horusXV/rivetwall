@@ -11,6 +11,7 @@ use windows::{
     },
     core::{HSTRING, PCWSTR, PWSTR, Result as WinResult},
 };
+pub mod blocklists;
 pub mod desktop;
 mod http;
 pub mod icons;

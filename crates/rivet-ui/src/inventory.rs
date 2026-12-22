@@ -256,6 +256,16 @@ impl Desktop {
                     d.conn_prev_bytes = next_prev;
                     d.conn_prev_at = Some(now);
                     d.conn_rates = next_rates;
+                    let (total_rx, total_tx) = d
+                        .conn_rates
+                        .values()
+                        .fold((0u64, 0u64), |(rx, tx), &(r, t)| {
+                            (rx.saturating_add(r), tx.saturating_add(t))
+                        });
+                    while d.traffic_history.len() >= 48 {
+                        d.traffic_history.pop_front();
+                    }
+                    d.traffic_history.push_back((total_rx, total_tx));
                     d.ensure_icons(&paths, cx);
                 }
                 if let Some(s) = &mut d.system.snapshot {
@@ -2060,11 +2070,496 @@ impl Desktop {
                 )
             });
 
+        let dash_h = self.dash_height.clamp(88.0, 360.0);
+        let dash_split = self.dash_split.clamp(0.22, 0.78);
+        let spark_h = (dash_h - 54.0).clamp(32.0, 290.0);
+        let top_max_rows = (((dash_h - 52.0) / 18.0).floor() as usize).clamp(2, 16);
+        let dragging_h = matches!(self.dash_drag, Some(DashDrag::Horizontal { .. }));
+        let dragging_v = matches!(self.dash_drag, Some(DashDrag::Vertical { .. }));
+
+        let peak_bps = self
+            .traffic_history
+            .iter()
+            .map(|&(rx, tx)| rx.saturating_add(tx))
+            .max()
+            .unwrap_or(0)
+            .max(total_rx_bps.saturating_add(total_tx_bps));
+        let scale = peak_bps.max(1024) as f32;
+        const SPARK_BARS: usize = 48;
+        let pad = SPARK_BARS.saturating_sub(self.traffic_history.len());
+        let mut sparkline = div().flex().items_end().gap(px(2.)).h(px(spark_h)).w_full();
+        for _ in 0..pad {
+            sparkline = sparkline.child(
+                div()
+                    .flex_1()
+                    .h(px(2.))
+                    .rounded(px(1.))
+                    .bg(rgb(p.border_subtle)),
+            );
+        }
+        for &(rx, tx) in self.traffic_history.iter().take(SPARK_BARS) {
+            if rx == 0 && tx == 0 {
+                sparkline = sparkline.child(
+                    div()
+                        .flex_1()
+                        .h(px(2.))
+                        .rounded(px(1.))
+                        .bg(rgb(p.border_subtle)),
+                );
+            } else {
+                let mut rx_h = if rx > 0 {
+                    ((rx as f32 / scale) * spark_h).clamp(2.0, spark_h)
+                } else {
+                    0.0
+                };
+                let mut tx_h = if tx > 0 {
+                    ((tx as f32 / scale) * spark_h).clamp(2.0, spark_h)
+                } else {
+                    0.0
+                };
+                if rx_h > 0.0 && tx_h > 0.0 && rx_h + tx_h > spark_h {
+                    let sum = rx_h + tx_h;
+                    rx_h = (rx_h * spark_h / sum).max(2.0);
+                    tx_h = (spark_h - rx_h).max(2.0);
+                }
+                let mut col = div().flex_1().h_full().flex().flex_col().justify_end();
+                if tx_h > 0.0 {
+                    col = col.child(div().w_full().h(px(tx_h)).rounded(px(1.)).bg(rgb(p.green)));
+                }
+                if rx_h > 0.0 {
+                    col = col.child(div().w_full().h(px(rx_h)).rounded(px(1.)).bg(rgb(p.accent)));
+                }
+                sparkline = sparkline.child(col);
+            }
+        }
+
+        let traffic_card = div()
+            .w(gpui::relative(dash_split))
+            .min_w(px(180.))
+            .h_full()
+            .overflow_hidden()
+            .flex()
+            .flex_col()
+            .justify_between()
+            .gap_1p5()
+            .px_3()
+            .py_2()
+            .rounded_xl()
+            .bg(rgb(p.surface))
+            .border_1()
+            .border_color(rgb(p.border))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .gap_2()
+                    .child(
+                        div()
+                            .text_size(px(12.))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(rgb(p.text))
+                            .child(i18n::t("Живой трафик", "Live Traffic")),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap_2()
+                            .font_family("Consolas")
+                            .text_size(px(11.5))
+                            .child(
+                                div()
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .text_color(rgb(p.accent))
+                                    .child(format!("↓ {}", format_speed(total_rx_bps))),
+                            )
+                            .child(
+                                div()
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .text_color(rgb(p.green))
+                                    .child(format!("↑ {}", format_speed(total_tx_bps))),
+                            )
+                            .child(
+                                div()
+                                    .text_size(px(11.))
+                                    .text_color(rgb(p.text_muted))
+                                    .child(format!(
+                                        "{}: {}",
+                                        i18n::t("Пик", "Peak"),
+                                        format_speed(peak_bps)
+                                    )),
+                            ),
+                    ),
+            )
+            .child(sparkline);
+
+        let mut app_totals: std::collections::HashMap<String, (String, String, u64, u64, usize)> =
+            std::collections::HashMap::new();
+        for r in rows {
+            let Some(path) = r.path.as_deref() else {
+                continue;
+            };
+            let name = basename(path);
+            if name.is_empty() {
+                continue;
+            }
+            let (rx, tx) = self
+                .conn_rates
+                .get(&(r.pid, r.local, r.remote))
+                .copied()
+                .unwrap_or((0, 0));
+            let speed = rx.saturating_add(tx);
+            let bytes = r.bytes_in.saturating_add(r.bytes_out);
+            let entry = app_totals
+                .entry(name.to_lowercase())
+                .or_insert_with(|| (name.to_owned(), path.to_owned(), 0, 0, 0));
+            entry.2 = entry.2.saturating_add(speed);
+            entry.3 = entry.3.saturating_add(bytes);
+            entry.4 += 1;
+        }
+        let mut top_apps: Vec<(String, String, u64, u64, usize)> =
+            app_totals.into_values().collect();
+        top_apps.sort_by(|a, b| {
+            b.2.cmp(&a.2)
+                .then_with(|| b.3.cmp(&a.3))
+                .then_with(|| b.4.cmp(&a.4))
+                .then_with(|| a.0.to_lowercase().cmp(&b.0.to_lowercase()))
+        });
+        top_apps.truncate(top_max_rows);
+
+        let mut blocked_map: std::collections::HashMap<String, (String, u64)> =
+            std::collections::HashMap::new();
+        for ev in &self.log_entries {
+            if ev.action != Action::Block {
+                continue;
+            }
+            let Some(name) = ev.app.as_deref().map(basename).filter(|s| !s.is_empty()) else {
+                continue;
+            };
+            let entry = blocked_map
+                .entry(name.to_lowercase())
+                .or_insert_with(|| (name.to_owned(), 0));
+            entry.1 = entry.1.saturating_add(ev.count);
+        }
+        let mut top_blocked: Vec<(String, u64)> = blocked_map.into_values().collect();
+        top_blocked.sort_by(|a, b| {
+            b.1.cmp(&a.1)
+                .then_with(|| a.0.to_lowercase().cmp(&b.0.to_lowercase()))
+        });
+        top_blocked.truncate(2);
+
+        let mut top_list = div().flex().flex_col().gap(px(1.));
+        if top_apps.is_empty() {
+            top_list = top_list.child(
+                div()
+                    .text_size(px(11.))
+                    .text_color(rgb(p.text_muted))
+                    .child(i18n::t("Нет активных приложений", "No active applications")),
+            );
+        } else {
+            for (idx, (name, path, speed, bytes, conns)) in top_apps.into_iter().enumerate() {
+                let is_filtered = !q.is_empty() && q == name.to_lowercase();
+                let filter_name = name.clone();
+                let metric_el = if speed > 0 {
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap_1p5()
+                        .flex_shrink_0()
+                        .font_family("Consolas")
+                        .text_size(px(11.))
+                        .child(
+                            div()
+                                .font_weight(FontWeight::MEDIUM)
+                                .text_color(rgb(p.accent))
+                                .child(format_speed(speed)),
+                        )
+                        .when(bytes > 0, |d| {
+                            d.child(
+                                div()
+                                    .text_color(rgb(p.text_muted))
+                                    .child(format_bytes(bytes)),
+                            )
+                        })
+                        .into_any_element()
+                } else if bytes > 0 {
+                    div()
+                        .flex_shrink_0()
+                        .font_family("Consolas")
+                        .text_size(px(11.))
+                        .text_color(rgb(p.text_secondary))
+                        .child(format_bytes(bytes))
+                        .into_any_element()
+                } else {
+                    div()
+                        .flex_shrink_0()
+                        .font_family("Consolas")
+                        .text_size(px(10.5))
+                        .text_color(rgb(p.text_muted))
+                        .child(if i18n::is_en() {
+                            format!("{conns} conn")
+                        } else {
+                            format!("{conns} соед.")
+                        })
+                        .into_any_element()
+                };
+                top_list = top_list.child(
+                    div()
+                        .id(("top-app", idx))
+                        .flex()
+                        .items_center()
+                        .gap_1p5()
+                        .px_1p5()
+                        .h(px(17.))
+                        .rounded_md()
+                        .cursor_pointer()
+                        .bg(rgb(if is_filtered {
+                            p.accent_soft
+                        } else {
+                            p.surface
+                        }))
+                        .hover(move |s| {
+                            s.bg(rgb(if is_filtered { p.accent_soft } else { p.hover }))
+                        })
+                        .on_click(cx.listener(move |this, _, w, cx| {
+                            this.query.update(cx, |input, cx| {
+                                input.set_value(filter_name.clone(), w, cx)
+                            });
+                            cx.notify();
+                        }))
+                        .child(self.system.app_icon_sized(
+                            &path,
+                            false,
+                            self.settings.show_app_icons,
+                            p.text_muted,
+                            p.red,
+                            12.,
+                        ))
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .truncate()
+                                .text_size(px(11.5))
+                                .font_weight(FontWeight::MEDIUM)
+                                .text_color(rgb(if is_filtered { p.accent } else { p.text }))
+                                .child(name),
+                        )
+                        .child(metric_el),
+                );
+            }
+        }
+
+        let blocked_line = if top_blocked.is_empty() {
+            div()
+                .flex()
+                .items_center()
+                .gap_1()
+                .text_size(px(10.5))
+                .text_color(rgb(p.text_muted))
+                .truncate()
+                .child(i18n::t("Блок.: нет", "Blocked: none"))
+        } else {
+            let summary = top_blocked
+                .into_iter()
+                .map(|(n, c)| format!("{n} ({c})"))
+                .collect::<Vec<_>>()
+                .join(", ");
+            div()
+                .flex()
+                .items_center()
+                .gap_1()
+                .text_size(px(10.5))
+                .child(
+                    div()
+                        .flex_shrink_0()
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(rgb(p.red))
+                        .child(i18n::t("Блок.:", "Blocked:")),
+                )
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .truncate()
+                        .text_color(rgb(p.text_secondary))
+                        .child(summary),
+                )
+        };
+
+        let top_apps_card = div()
+            .flex_1()
+            .min_w(px(180.))
+            .h_full()
+            .overflow_hidden()
+            .flex()
+            .flex_col()
+            .justify_between()
+            .gap(px(2.))
+            .px_3()
+            .py_1p5()
+            .rounded_xl()
+            .bg(rgb(p.surface))
+            .border_1()
+            .border_color(rgb(p.border))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .child(
+                        div()
+                            .text_size(px(12.))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(rgb(p.text))
+                            .child(i18n::t("Топ приложений", "Top Apps")),
+                    )
+                    .child(
+                        div()
+                            .text_size(px(10.5))
+                            .text_color(rgb(p.text_muted))
+                            .child(i18n::t("клик — фильтр", "click to filter")),
+                    ),
+            )
+            .child(top_list)
+            .child(blocked_line);
+
+        let split_h_handle = div()
+            .id("dash-split-h")
+            .w(px(10.))
+            .h_full()
+            .flex_shrink_0()
+            .cursor_col_resize()
+            .flex()
+            .items_center()
+            .justify_center()
+            .group("dash-h")
+            .on_mouse_down(
+                gpui::MouseButton::Left,
+                cx.listener(|d, ev: &gpui::MouseDownEvent, _, cx| {
+                    if ev.click_count == 2 {
+                        d.dash_split = 0.62;
+                        d.dash_drag = None;
+                    } else {
+                        d.dash_drag = Some(DashDrag::Horizontal {
+                            start_x: f32::from(ev.position.x),
+                            start_split: d.dash_split,
+                        });
+                    }
+                    cx.notify();
+                }),
+            )
+            .child(
+                div()
+                    .w(px(3.))
+                    .h(px(32.))
+                    .rounded_full()
+                    .bg(rgb(if dragging_h {
+                        p.accent
+                    } else {
+                        p.border_strong
+                    }))
+                    .group_hover("dash-h", move |s| s.bg(rgb(p.accent))),
+            );
+
+        let split_v_handle = div()
+            .id("dash-split-v")
+            .h(px(10.))
+            .w_full()
+            .flex_shrink_0()
+            .cursor_row_resize()
+            .flex()
+            .items_center()
+            .justify_center()
+            .bg(rgb(p.surface_alt))
+            .border_b_1()
+            .border_color(rgb(p.border))
+            .group("dash-v")
+            .on_mouse_down(
+                gpui::MouseButton::Left,
+                cx.listener(|d, ev: &gpui::MouseDownEvent, _, cx| {
+                    if ev.click_count == 2 {
+                        d.dash_height = 122.0;
+                        d.dash_drag = None;
+                    } else {
+                        d.dash_drag = Some(DashDrag::Vertical {
+                            start_y: f32::from(ev.position.y),
+                            start_h: d.dash_height,
+                        });
+                    }
+                    cx.notify();
+                }),
+            )
+            .child(
+                div()
+                    .w(px(44.))
+                    .h(px(3.))
+                    .rounded_full()
+                    .bg(rgb(if dragging_v {
+                        p.accent
+                    } else {
+                        p.border_strong
+                    }))
+                    .group_hover("dash-v", move |s| s.bg(rgb(p.accent))),
+            );
+
+        let live_strip = div()
+            .flex()
+            .items_stretch()
+            .px_4()
+            .pt_2()
+            .pb_1()
+            .h(px(dash_h))
+            .flex_shrink_0()
+            .overflow_hidden()
+            .bg(rgb(p.surface_alt))
+            .child(traffic_card)
+            .child(split_h_handle)
+            .child(top_apps_card);
+
         div()
             .flex()
             .flex_col()
             .flex_1()
             .min_h_0()
+            .on_mouse_move(cx.listener(|d, ev: &gpui::MouseMoveEvent, window, cx| {
+                match d.dash_drag {
+                    Some(DashDrag::Horizontal {
+                        start_x,
+                        start_split,
+                    }) => {
+                        let avail_w = (f32::from(window.viewport_size().width) - 240.0).max(320.0);
+                        let delta = (f32::from(ev.position.x) - start_x) / avail_w;
+                        d.dash_split = (start_split + delta).clamp(0.22, 0.78);
+                        cx.notify();
+                    }
+                    Some(DashDrag::Vertical { start_y, start_h }) => {
+                        let delta = f32::from(ev.position.y) - start_y;
+                        d.dash_height = (start_h + delta).clamp(88.0, 360.0);
+                        cx.notify();
+                    }
+                    None => {}
+                }
+            }))
+            .on_mouse_up(
+                gpui::MouseButton::Left,
+                cx.listener(|d, _, _, cx| {
+                    if d.dash_drag.is_some() {
+                        d.dash_drag = None;
+                        cx.notify();
+                    }
+                }),
+            )
+            .on_mouse_up_out(
+                gpui::MouseButton::Left,
+                cx.listener(|d, _, _, cx| {
+                    if d.dash_drag.is_some() {
+                        d.dash_drag = None;
+                        cx.notify();
+                    }
+                }),
+            )
             .child(toolbar)
             .when(self.settings.show_section_hints, |d| {
                 d.child(
@@ -2082,6 +2577,8 @@ impl Desktop {
                         )),
                 )
             })
+            .child(live_strip)
+            .child(split_v_handle)
             .child(card)
     }
 

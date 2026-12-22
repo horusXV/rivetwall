@@ -1,5 +1,6 @@
 //! Modern Rule Editor modal (100% Dark & Light theme aware).
 use super::*;
+use gpui_component::input::{Textarea, TextareaState};
 use gpui_component::{button::Button, menu::DropdownMenu};
 use rivet_policy::{Family, NetworkZone, Rule};
 use theme::{Palette, btn_danger, btn_ghost, btn_primary, btn_soft, icon, seg_item};
@@ -13,8 +14,10 @@ pub(super) struct Editor {
     scope_app: Option<String>,
     apps_input: Entity<InputState>,
     name: Entity<InputState>,
-    remote: Entity<InputState>,
-    local: Entity<InputState>,
+    remote: Entity<TextareaState>,
+    remote_ports: Entity<TextareaState>,
+    local: Entity<TextareaState>,
+    domains: Entity<TextareaState>,
     comment: Entity<InputState>,
     timer_mins: Option<u64>,
     timer_changed: bool,
@@ -236,14 +239,17 @@ impl Desktop {
             r.local = if local_raw.trim().is_empty() {
                 Vec::new()
             } else {
-                rivet_core::parse_remote(&local_raw)?
+                rivet_core::parse_remote_list(&local_raw)?
             };
+            let domains_raw = form.domains.read(cx).value();
+            r.domains = rivet_policy::parse_domains(&domains_raw)?;
             let remote_raw = form.remote.read(cx).value();
-            r.remote = if remote_raw.trim().is_empty() && !r.local.is_empty() {
-                vec![rivet_policy::Endpoint::default()]
-            } else {
-                rivet_core::parse_remote(&remote_raw)?
-            };
+            let remote_ports_raw = form.remote_ports.read(cx).value();
+            r.remote = rivet_core::combine_remote_inputs(
+                &remote_raw,
+                &remote_ports_raw,
+                !r.local.is_empty() || !r.domains.is_empty(),
+            )?;
             r.comment = form.comment.read(cx).value().trim().to_owned();
             if form.timer_changed {
                 r.expires_at = form.timer_mins.map(|m| now_unix().saturating_add(m * 60));
@@ -359,18 +365,15 @@ impl Editor {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        let addr = draft
-            .remote
-            .iter()
-            .map(|e| e.input())
-            .collect::<Vec<_>>()
-            .join(";");
+        let (addr, ports_str) =
+            rivet_core::split_remote_for_editor(&draft.remote, !draft.domains.is_empty());
         let local_addr = draft
             .local
             .iter()
             .map(|e| e.input())
             .collect::<Vec<_>>()
-            .join(";");
+            .join("; ");
+        let domains_str = draft.domains.join("; ");
         let scope_app = draft.apps.first().cloned().or(fallback);
         let timer_mins = draft
             .expires_at
@@ -396,14 +399,41 @@ impl Editor {
                     .default_value(apps_str)
             }),
             name: cx.new(|cx| InputState::new(window, cx).default_value(draft.name.clone())),
-            remote: cx.new(|cx| InputState::new(window, cx).default_value(addr)),
-            local: cx.new(|cx| {
-                InputState::new(window, cx)
+            remote: cx.new(|cx| {
+                TextareaState::new(window, cx)
+                    .auto_grow(1, 4)
                     .placeholder(i18n::t(
-                        "Необязательно, например 10808;10809 или 127.0.0.1:8080",
-                        "Optional, e.g. 10808;10809 or 127.0.0.1:8080",
+                        "10.0.0.1, 10.0.0.2 или с новой строки (или *)",
+                        "10.0.0.1, 10.0.0.2 or one per line (or *)",
+                    ))
+                    .default_value(addr)
+            }),
+            remote_ports: cx.new(|cx| {
+                TextareaState::new(window, cx)
+                    .auto_grow(1, 4)
+                    .placeholder(i18n::t(
+                        "80, 443, 8000-8080 или с новой строки",
+                        "80, 443, 8000-8080 or one per line",
+                    ))
+                    .default_value(ports_str)
+            }),
+            local: cx.new(|cx| {
+                TextareaState::new(window, cx)
+                    .auto_grow(1, 3)
+                    .placeholder(i18n::t(
+                        "Необязательно: 10808, 10809 или с новой строки",
+                        "Optional: 10808, 10809 or one per line",
                     ))
                     .default_value(local_addr)
+            }),
+            domains: cx.new(|cx| {
+                TextareaState::new(window, cx)
+                    .auto_grow(1, 4)
+                    .placeholder(i18n::t(
+                        "api.github.com, *.example.org или с новой строки",
+                        "api.github.com, *.example.org or one per line",
+                    ))
+                    .default_value(domains_str)
             }),
             comment: cx.new(|cx| {
                 InputState::new(window, cx)
@@ -1065,6 +1095,30 @@ impl Render for Editor {
                     )
                 });
 
+            let count_tokens = |raw: &str| -> usize {
+                raw.lines()
+                    .flat_map(|line| {
+                        line.split('#')
+                            .next()
+                            .unwrap_or("")
+                            .split(|c: char| c == ';' || c == ',' || c.is_whitespace())
+                    })
+                    .filter(|s| !s.is_empty() && *s != "*")
+                    .count()
+            };
+            let ip_count = count_tokens(&f.remote.read(cx).value());
+            let port_count = count_tokens(&f.remote_ports.read(cx).value());
+            let domain_count = count_tokens(&f.domains.read(cx).value());
+            let multi_hint = if i18n::is_en() {
+                format!(
+                    "Accepts any list format (new lines, commas, semicolons, spaces)  ·  IPs: {ip_count} · Ports: {port_count} · Domains: {domain_count}"
+                )
+            } else {
+                format!(
+                    "Поддерживается любой формат списка (переносы строк, запятые, ;, пробелы)  ·  IP: {ip_count} · Порты: {port_count} · Домены: {domain_count}"
+                )
+            };
+
             let network_grid = div()
                 .flex_shrink_0()
                 .flex()
@@ -1075,20 +1129,40 @@ impl Render for Editor {
                         .flex()
                         .gap_3()
                         .child(
-                            labeled(
-                                i18n::t("Удалённый адрес / порт", "Remote address / port"),
-                                p,
-                            )
-                            .flex_1()
-                            .min_w_0()
-                            .child(Input::new(&f.remote).small()),
+                            labeled(i18n::t("Удалённые IP / CIDR", "Remote IPs / CIDR"), p)
+                                .flex_1()
+                                .min_w_0()
+                                .child(Textarea::new(&f.remote).small()),
+                        )
+                        .child(
+                            labeled(i18n::t("Удалённые порты", "Remote ports"), p)
+                                .w(px(210.))
+                                .flex_shrink_0()
+                                .child(Textarea::new(&f.remote_ports).small()),
+                        ),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .gap_3()
+                        .child(
+                            labeled(i18n::t("Домены (DNS)", "Domains (DNS)"), p)
+                                .flex_1()
+                                .min_w_0()
+                                .child(Textarea::new(&f.domains).small()),
                         )
                         .child(
                             labeled(i18n::t("Локальный адрес / порт", "Local address / port"), p)
-                                .flex_1()
-                                .min_w_0()
-                                .child(Input::new(&f.local).small()),
+                                .w(px(210.))
+                                .flex_shrink_0()
+                                .child(Textarea::new(&f.local).small()),
                         ),
+                )
+                .child(
+                    div()
+                        .text_size(px(11.))
+                        .text_color(rgb(p.text_muted))
+                        .child(multi_hint),
                 )
                 .child(
                     div()
@@ -1149,14 +1223,25 @@ impl Render for Editor {
             if !raw_name.trim().is_empty() {
                 preview.name = raw_name.trim().to_owned();
             }
-            if let Ok(rem) = rivet_core::parse_remote(&f.remote.read(cx).value()) {
-                preview.remote = rem;
-            }
             let raw_loc = f.local.read(cx).value();
             if raw_loc.trim().is_empty() {
                 preview.local.clear();
             } else if let Ok(loc) = rivet_core::parse_remote(&raw_loc) {
                 preview.local = loc;
+            }
+            let raw_domains = f.domains.read(cx).value();
+            if raw_domains.trim().is_empty() {
+                preview.domains.clear();
+            } else if let Ok(doms) = rivet_policy::parse_domains(&raw_domains) {
+                preview.domains = doms;
+            }
+            let raw_rem = f.remote.read(cx).value();
+            if raw_rem.trim().is_empty()
+                && (!preview.local.is_empty() || !preview.domains.is_empty())
+            {
+                preview.remote = vec![rivet_policy::Endpoint::default()];
+            } else if let Ok(rem) = rivet_core::parse_remote(&raw_rem) {
+                preview.remote = rem;
             }
             let diags =
                 rivet_core::analyze_draft(&desktop.model.doc, f.index, &preview, Some(now_unix()));

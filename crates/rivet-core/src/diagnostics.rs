@@ -281,6 +281,7 @@ mod tests {
     fn empty_doc() -> Document {
         Document {
             app_zones: Default::default(),
+            app_hashes: Default::default(),
             apps: vec![],
             added: Default::default(),
             rules: vec![],

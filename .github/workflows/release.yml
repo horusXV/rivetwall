@@ -1,0 +1,99 @@
+name: Release Rivetwall
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  release-windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
+
+      - name: Install rustfmt & clippy
+        run: rustup component add rustfmt clippy
+
+      - name: Verify formatting, lints, and tests
+        shell: pwsh
+        run: |
+          cargo fmt --all -- --check
+          cargo clippy --locked --workspace --all-targets -- -D warnings
+          cargo test --locked --workspace
+
+      - name: Build release binaries
+        shell: pwsh
+        run: cargo build --locked --release -p rivet-ui -p rivet-cli
+
+      - name: Install Inno Setup 6
+        shell: pwsh
+        run: choco install innosetup --no-progress -y
+
+      - name: Package installer, portable ZIP, standalone EXE, and SHA256SUMS
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $meta = cargo metadata --no-deps --locked --format-version 1 | ConvertFrom-Json
+          $ver = ($meta.packages | Where-Object name -eq 'rivet-ui').version
+          New-Item -ItemType Directory -Force -Path dist-ci | Out-Null
+
+          $exeOut = "dist-ci\Rivetwall-$ver-win64.exe"
+          Copy-Item -Force "target\release\rivet-ui.exe" $exeOut
+
+          $iscc = @(
+            'C:\Program Files (x86)\Inno Setup 6\ISCC.exe',
+            'C:\Program Files\Inno Setup 6\ISCC.exe'
+          ) | Where-Object { Test-Path $_ } | Select-Object -First 1
+          $distAbs = (Resolve-Path dist-ci).Path
+          & $iscc "/O$distAbs" "installer\rivetwall.iss"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+          $portDir = "dist-ci\portable"
+          New-Item -ItemType Directory -Force -Path $portDir | Out-Null
+          Copy-Item "target\release\rivet-ui.exe" "$portDir\Rivetwall.exe"
+          Copy-Item "target\release\rivet-cli.exe" "$portDir\rivet-cli.exe"
+          Copy-Item "LICENSE" "$portDir\LICENSE"
+          Copy-Item "README.md" "$portDir\README.md"
+          Copy-Item "README.ru.md" "$portDir\README.ru.md"
+          $zipOut = "dist-ci\Rivetwall-$ver-win64-portable.zip"
+          Compress-Archive -Path "$portDir\*" -DestinationPath $zipOut -Force
+          Remove-Item -Recurse -Force $portDir
+
+          $files = @(
+            "Rivetwall-$ver-win64.exe",
+            "Rivetwall-$ver-setup.exe",
+            "Rivetwall-$ver-win64-portable.zip"
+          )
+          $lines = foreach ($f in $files) {
+            $h = (Get-FileHash "dist-ci\$f" -Algorithm SHA256).Hash.ToLowerInvariant()
+            "$h  $f"
+          }
+          [System.IO.File]::WriteAllLines("dist-ci\SHA256SUMS.txt", $lines, (New-Object System.Text.UTF8Encoding($false)))
+          Get-ChildItem dist-ci
+
+      - name: Publish GitHub Release
+        if: startsWith(github.ref, 'refs/tags/v')
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $tag = "${{ github.ref_name }}"
+          $isPre = $tag.Contains('-')
+          $notesFile = "docs/releases/$tag.md"
+          $args = @('release', 'create', $tag, '--title', "Rivetwall $($tag.TrimStart('v'))")
+          if (Test-Path $notesFile) {
+            $args += @('--notes-file', $notesFile)
+          } else {
+            $args += '--generate-notes'
+          }
+          if ($isPre) { $args += '--prerelease' } else { $args += '--latest' }
+          $files = Get-ChildItem dist-ci -File | ForEach-Object { $_.FullName }
+          & gh @args @files
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }

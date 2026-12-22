@@ -123,6 +123,27 @@ pub fn compile_live(
         r.apps.retain(|a| is_valid_entry(a));
         !r.apps.is_empty()
     });
+    // Expand domain-based rules via OS DNS resolver (never widens on empty DNS).
+    if resolved.rules.iter().any(|r| !r.domains.is_empty()) {
+        resolved.expand_domains(rivet_windows::blocklists::resolve_domain);
+    }
+    // Inject enabled custom URL blocklist subscriptions from local cache.
+    if let Some(settings_path) = rivet_core::AppSettings::default_path() {
+        let cfg = rivet_core::AppSettings::load(&settings_path);
+        for bl in cfg.custom_blocklists.into_iter().filter(|b| b.enabled) {
+            let eps = rivet_windows::blocklists::load_cached(&bl.name);
+            if !eps.is_empty() {
+                resolved.rules.push(rivet_policy::Rule {
+                    name: format!("Blocklist: {}", bl.name),
+                    direction: rivet_policy::Direction::Out,
+                    protocol: None,
+                    remote: eps,
+                    action: rivet_policy::Action::Block,
+                    ..rivet_policy::Rule::default_empty()
+                });
+            }
+        }
+    }
     rivet_wfp::compile(&resolved)
 }
 

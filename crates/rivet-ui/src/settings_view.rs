@@ -733,6 +733,22 @@ impl Desktop {
                         profile_mode_card,
                     ),
                     switch_card(
+                        "set-auto-public",
+                        i18n::t("Авторежим «Публичная сеть»", "Auto Public network mode"),
+                        i18n::t(
+                            "Автоматически включать профиль «Публичная сеть» при подключении к публичным сетям Windows и возвращать «Обычный» дома",
+                            "Automatically switch to Public profile on Windows public networks and restore Standard on private/domain networks",
+                        ),
+                        "auto public wifi network profile авто публичная сеть wi-fi",
+                        s.auto_public_profile,
+                        Box::new(|this, v, cx| {
+                            this.settings.auto_public_profile = v;
+                            this.persist_settings();
+                            cx.notify();
+                        }),
+                        cx,
+                    ),
+                    switch_card(
                         "pol-block-out",
                         t(
                             "Блокировать неизвестные исходящие подключения",
@@ -765,25 +781,6 @@ impl Desktop {
                         self.model.doc.block_inbound,
                         Box::new(|this, v, cx| {
                             this.model.doc.block_inbound = v;
-                            this.model.rebuild();
-                            cx.notify();
-                        }),
-                        cx,
-                    ),
-                    switch_card(
-                        "pol-allow-lo",
-                        t(
-                            "Разрешать локальный трафик (Loopback)",
-                            "Allow local traffic (Loopback)",
-                        ),
-                        t(
-                            "Всегда пропускать подключения на 127.0.0.0/8 и ::1 между локальными процессами",
-                            "Always allow connections to 127.0.0.0/8 and ::1 between local processes",
-                        ),
-                        "loopback localhost 127.0.0.1 local локальный",
-                        self.model.doc.allow_loopback,
-                        Box::new(|this, v, cx| {
-                            this.model.doc.allow_loopback = v;
                             this.model.rebuild();
                             cx.notify();
                         }),
@@ -1255,6 +1252,25 @@ impl Desktop {
                         s.confirm_exit_while_filtering,
                         Box::new(|this, v, cx| {
                             this.settings.confirm_exit_while_filtering = v;
+                            this.persist_settings();
+                            cx.notify();
+                        }),
+                        cx,
+                    ),
+                    switch_card(
+                        "set-hash-watch",
+                        i18n::t(
+                            "Контроль подмены файлов (SHA-256)",
+                            "Binary tamper detection (SHA-256)",
+                        ),
+                        i18n::t(
+                            "Запоминать SHA-256 разрешённых программ и предупреждать, если исполняемый файл изменился на диске",
+                            "Remember SHA-256 hashes of allowed apps and warn if an executable changes on disk",
+                        ),
+                        "sha256 hash tamper binary integrity security хэш подмена целостность",
+                        s.watch_binary_hashes,
+                        Box::new(|this, v, cx| {
+                            this.settings.watch_binary_hashes = v;
                             this.persist_settings();
                             cx.notify();
                         }),

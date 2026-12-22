@@ -306,6 +306,32 @@ impl Desktop {
         .detach();
     }
 
+    pub(super) fn is_app_tampered(&self, path: &str) -> bool {
+        if !self.settings.watch_binary_hashes {
+            return false;
+        }
+        let key = path.to_lowercase();
+        let Some(trusted) = self.model.doc.app_hashes.get(&key) else {
+            return false;
+        };
+        let Some((fid, _, _)) = self.app_identities.get(&key) else {
+            return false;
+        };
+        fid.sha256
+            .as_deref()
+            .is_some_and(|actual| !actual.eq_ignore_ascii_case(trusted))
+    }
+
+    fn reapply_custom_blocklists_wfp(&mut self) -> Result<(), String> {
+        self.model.rebuild();
+        if self.filtering {
+            let plan = runtime::compile_live(&self.model.policy, self.settings.ipcheck_enabled);
+            let mut backend = rivet_windows::wfp_live::LiveWfpBackend::open()?;
+            rivet_wfp::apply_plan(&mut backend, &plan).map_err(|e| e.to_string())?;
+        }
+        Ok(())
+    }
+
     pub(super) fn rule_counts(&self, i: usize) -> (usize, usize) {
         let doc = &self.model.doc;
         let path = &doc.apps[i];
@@ -684,7 +710,11 @@ impl Desktop {
                         && !self.model.doc.rules[i - offset]
                             .apps
                             .iter()
-                            .any(|a| a.to_lowercase().contains(q))))
+                            .any(|a| a.to_lowercase().contains(q))
+                        && !self.model.doc.rules[i - offset]
+                            .domains
+                            .iter()
+                            .any(|d| d.to_lowercase().contains(q))))
             {
                 continue;
             }
@@ -827,7 +857,7 @@ impl Desktop {
             let (_, active) = self.rule_counts(i);
             if self.missing.contains(path) {
                 Some(p.red)
-            } else if self.timer_for(path).is_some() {
+            } else if self.is_app_tampered(path) || self.timer_for(path).is_some() {
                 Some(p.amber)
             } else if on {
                 Some(p.green)
@@ -953,6 +983,14 @@ impl Desktop {
                             .child(timer.label()),
                     )
                 })
+                .when(self.is_app_tampered(path), |row| {
+                    row.child(status_badge(
+                        i18n::t("Изменён", "Modified"),
+                        p.amber,
+                        p.amber_soft,
+                        p.amber_border,
+                    ))
+                })
                 .when(self.settings.columns.apps_rules, |row| row.child(count))
                 .when(self.settings.columns.apps_access, |row| {
                     row.child(access_cell(on, active, zones, compact_apps, p))
@@ -1019,6 +1057,16 @@ impl Desktop {
                     p.red_border,
                 )
             };
+            let domains_suffix = if r.domains.is_empty() {
+                String::new()
+            } else {
+                let joined = r.domains.join(", ");
+                if i18n::is_en() {
+                    format!(" · domains: {joined}")
+                } else {
+                    format!(" · домены: {joined}")
+                }
+            };
             let iface_suffix = r
                 .interface_luid
                 .map(|luid| format!(" · {}", self.interface_label(luid)))
@@ -1045,7 +1093,7 @@ impl Desktop {
                                     .text_size(px(11.))
                                     .text_color(rgb(p.text_muted))
                                     .child(format!(
-                                        "{} · {proto} · {direction} · {endpoints}{iface_suffix}",
+                                        "{} · {proto} · {direction} · {endpoints}{domains_suffix}{iface_suffix}",
                                         match r.apps.as_slice() {
                                             [] => i18n::t("Все приложения", "All apps").into(),
                                             [app] => basename(app).to_owned(),
@@ -1281,6 +1329,18 @@ impl Desktop {
             let id_key = path.to_lowercase();
             let id_cached = self.app_identities.get(&id_key).cloned();
             let id_loading = self.app_identity_pending.contains(&id_key);
+            let tampered = self.is_app_tampered(path);
+            let actual_sha = id_cached
+                .as_ref()
+                .and_then(|(fid, _, _)| fid.sha256.clone());
+            let has_trusted_hash = self.model.doc.app_hashes.contains_key(&id_key);
+            let app_allowed = on
+                || self
+                    .model
+                    .doc
+                    .app_zones
+                    .get(&id_key)
+                    .is_some_and(|zs| zs.values().any(|a| *a == Action::Allow));
             let live_conns = self
                 .system
                 .snapshot
@@ -1310,7 +1370,10 @@ impl Desktop {
             let app_base_for_logs = basename(path).to_owned();
 
             let mut meta_card = div()
+                .flex_shrink_0()
                 .p_2p5()
+                .min_w_0()
+                .overflow_hidden()
                 .rounded_lg()
                 .bg(rgb(p.surface_alt))
                 .border_1()
@@ -1359,9 +1422,11 @@ impl Desktop {
                             .items_center()
                             .justify_between()
                             .gap_1p5()
-                            .child(sig_row)
+                            .min_w_0()
+                            .child(div().min_w_0().overflow_hidden().child(sig_row))
                             .child(
                                 div()
+                                    .flex_shrink_0()
                                     .font_family("Consolas")
                                     .text_size(px(11.))
                                     .text_color(rgb(p.text_muted))
@@ -1369,24 +1434,72 @@ impl Desktop {
                             ),
                     )
                     .when_some(fid.sha256.clone(), |c, hex| {
-                        let short = format!("SHA-256: {}…", &hex[..hex.len().min(12)]);
+                        let short = format!("SHA-256: {}…", &hex[..hex.len().min(10)]);
+                        let trust_hex = hex.clone();
+                        let trust_key = id_key.clone();
+                        let show_trust_btn = self.settings.watch_binary_hashes
+                            && !tampered
+                            && !has_trusted_hash
+                            && app_allowed;
                         c.child(
                             div()
-                                .id("insp-sha-copy")
-                                .cursor_pointer()
-                                .font_family("Consolas")
-                                .text_size(px(11.))
-                                .text_color(rgb(p.text_secondary))
-                                .hover(move |s| s.text_color(rgb(p.accent)))
-                                .child(short)
-                                .on_click(cx.listener(move |d, _, _, cx| {
-                                    cx.write_to_clipboard(gpui::ClipboardItem::new_string(
-                                        hex.clone(),
-                                    ));
-                                    d.notice =
-                                        i18n::t("SHA-256 скопирован", "SHA-256 copied").into();
-                                    cx.notify();
-                                })),
+                                .flex()
+                                .items_center()
+                                .justify_between()
+                                .gap_1p5()
+                                .w_full()
+                                .min_w_0()
+                                .overflow_hidden()
+                                .child(
+                                    div()
+                                        .id("insp-sha-copy")
+                                        .flex_1()
+                                        .min_w_0()
+                                        .truncate()
+                                        .cursor_pointer()
+                                        .font_family("Consolas")
+                                        .text_size(px(11.))
+                                        .text_color(rgb(p.text_secondary))
+                                        .hover(move |s| s.text_color(rgb(p.accent)))
+                                        .child(short)
+                                        .on_click(cx.listener(move |d, _, _, cx| {
+                                            cx.write_to_clipboard(gpui::ClipboardItem::new_string(
+                                                hex.clone(),
+                                            ));
+                                            d.notice =
+                                                i18n::t("SHA-256 скопирован", "SHA-256 copied")
+                                                    .into();
+                                            cx.notify();
+                                        })),
+                                )
+                                .when(show_trust_btn, |row| {
+                                    row.child(
+                                        btn_ghost(
+                                            "insp-trust-sha",
+                                            i18n::t("Запомнить", "Trust"),
+                                            Some(I::Shield),
+                                            p,
+                                        )
+                                        .flex_shrink_0()
+                                        .h(px(22.))
+                                        .px_1p5()
+                                        .text_size(px(11.))
+                                        .on_click(
+                                            cx.listener(move |d, _, _, cx| {
+                                                d.model
+                                                    .doc
+                                                    .app_hashes
+                                                    .insert(trust_key.clone(), trust_hex.clone());
+                                                d.notice = i18n::t(
+                                                    "Хэш SHA-256 сохранён как доверенный",
+                                                    "SHA-256 saved as trusted",
+                                                )
+                                                .into();
+                                                cx.notify();
+                                            }),
+                                        ),
+                                    )
+                                }),
                         )
                     })
                     .when_some(parent.clone(), |c, par| {
@@ -1636,6 +1749,88 @@ impl Desktop {
                             ),
                     )
                     .child(meta_card)
+                    .when_some(
+                        tampered.then_some(actual_sha.clone()).flatten(),
+                        |panel, new_sha| {
+                            let trust_key = id_key.clone();
+                            panel.child(
+                                div()
+                                    .flex_shrink_0()
+                                    .p_2p5()
+                                    .min_w_0()
+                                    .overflow_hidden()
+                                    .rounded_lg()
+                                    .bg(rgb(p.amber_soft))
+                                    .border_1()
+                                    .border_color(rgb(p.amber_border))
+                                    .flex()
+                                    .flex_col()
+                                    .gap_2()
+                                    .child(
+                                        div()
+                                            .min_w_0()
+                                            .text_size(px(11.5))
+                                            .font_weight(FontWeight::SEMIBOLD)
+                                            .text_color(rgb(p.amber))
+                                            .child(i18n::t(
+                                                "Файл изменён! Хэш SHA-256 не совпадает с доверенным.",
+                                                "File modified! SHA-256 does not match the trusted hash.",
+                                            )),
+                                    )
+                                    .child(
+                                        div()
+                                            .flex()
+                                            .flex_wrap()
+                                            .gap_1p5()
+                                            .child(
+                                                btn_soft(
+                                                    "insp-trust-new-hash",
+                                                    i18n::t("Принять новый хэш", "Trust new hash"),
+                                                    Some(I::Check),
+                                                    p,
+                                                )
+                                                .flex_1()
+                                                .h(px(26.))
+                                                .px_2()
+                                                .text_size(px(11.5))
+                                                .on_click(cx.listener(move |this, _, _, cx| {
+                                                    this.model.doc.app_hashes.insert(
+                                                        trust_key.clone(),
+                                                        new_sha.clone(),
+                                                    );
+                                                    this.notice = i18n::t(
+                                                        "Новый хэш SHA-256 сохранён как доверенный",
+                                                        "New SHA-256 saved as trusted",
+                                                    )
+                                                    .into();
+                                                    cx.notify();
+                                                })),
+                                            )
+                                            .child(
+                                                btn_danger(
+                                                    "insp-tamper-block",
+                                                    i18n::t("Заблокировать", "Block"),
+                                                    Some(I::Ban),
+                                                    p,
+                                                )
+                                                .h(px(26.))
+                                                .px_2()
+                                                .text_size(px(11.5))
+                                                .on_click(cx.listener(move |this, _, _, cx| {
+                                                    this.model.block_app_all(i);
+                                                    this.current = i;
+                                                    this.notice = i18n::t(
+                                                        "Приложение заблокировано из-за изменения файла",
+                                                        "App blocked due to file modification",
+                                                    )
+                                                    .into();
+                                                    cx.notify();
+                                                })),
+                                            ),
+                                    ),
+                            )
+                        },
+                    )
                     .child({
                         let app_zones = self.model.doc.app_zones.get(&id_key);
                         let is_all_blocked =
@@ -1712,22 +1907,38 @@ impl Desktop {
                                         }
                                     })
                                     .child(label)
-                                    .on_click(cx.listener(move |this, _, _, cx| {
-                                        match idx {
-                                            0 => this.toggle(i, true),
-                                            1 => this.toggle(i, false),
-                                            _ => {
-                                                this.model.block_app_all(i);
-                                                this.current = i;
-                                                this.notice = i18n::t(
-                                                    "Доступ приложения заблокирован",
-                                                    "App access blocked",
-                                                )
-                                                .into();
+                                    .on_click({
+                                        let allow_key = id_key.clone();
+                                        cx.listener(move |this, _, _, cx| {
+                                            match idx {
+                                                0 => {
+                                                    this.toggle(i, true);
+                                                    if this.settings.watch_binary_hashes
+                                                        && let Some((fid, _, _)) =
+                                                            this.app_identities.get(&allow_key)
+                                                        && let Some(sha) = fid.sha256.clone()
+                                                    {
+                                                        this.model
+                                                            .doc
+                                                            .app_hashes
+                                                            .entry(allow_key.clone())
+                                                            .or_insert(sha);
+                                                    }
+                                                }
+                                                1 => this.toggle(i, false),
+                                                _ => {
+                                                    this.model.block_app_all(i);
+                                                    this.current = i;
+                                                    this.notice = i18n::t(
+                                                        "Доступ приложения заблокирован",
+                                                        "App access blocked",
+                                                    )
+                                                    .into();
+                                                }
                                             }
-                                        }
-                                        cx.notify()
-                                    })),
+                                            cx.notify()
+                                        })
+                                    }),
                             );
                         }
                         div()
@@ -2174,6 +2385,20 @@ impl Desktop {
                                 .text_color(rgb(p.text))
                                 .child(target),
                         )
+                        .when(!r.domains.is_empty(), |v| {
+                            let joined = r.domains.join(", ");
+                            v.child(
+                                div()
+                                    .font_family("Consolas")
+                                    .text_size(px(11.5))
+                                    .text_color(rgb(p.accent))
+                                    .child(if i18n::is_en() {
+                                        format!("domains: {joined}")
+                                    } else {
+                                        format!("домены: {joined}")
+                                    }),
+                            )
+                        })
                         .when_some(r.interface_luid, |v, luid| {
                             v.child(div().text_size(px(11.5)).text_color(rgb(p.accent)).child(
                                 if i18n::is_en() {
@@ -2325,7 +2550,7 @@ impl Desktop {
         {
             let active = self.rule_section == section;
             let count = if section == RuleSection::Blocklists {
-                rivet_policy::BlocklistCategory::ALL.len()
+                rivet_policy::BlocklistCategory::ALL.len() + self.settings.custom_blocklists.len()
             } else {
                 self.model
                     .doc
@@ -2463,12 +2688,386 @@ impl Desktop {
                     })))
                 .child(div().font_family("Consolas").text_size(px(12.)).text_color(rgb(p.text_secondary)).child(cidrs)));
         }
-        pane.when(!any, |v| {
-            v.child(i18n::t(
+        let mut custom_section = div()
+            .mt_3()
+            .pt_4()
+            .border_t_1()
+            .border_color(rgb(p.border))
+            .flex()
+            .flex_col()
+            .gap_3()
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap_0p5()
+                    .child(
+                        div()
+                            .text_size(px(13.5))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(rgb(p.text))
+                            .child(i18n::t(
+                                "Пользовательские подписки (URL)",
+                                "Custom blocklist subscriptions",
+                            )),
+                    )
+                    .child(
+                        div()
+                            .text_size(px(12.))
+                            .text_color(rgb(p.text_secondary))
+                            .child(i18n::t(
+                                "Текстовые списки IP/CIDR по HTTP/HTTPS (по одному адресу или подсети в строке).",
+                                "Plain-text IP/CIDR lists over HTTP/HTTPS (one address or subnet per line).",
+                            )),
+                    ),
+            )
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .child(
+                        div()
+                            .w(px(180.))
+                            .flex_shrink_0()
+                            .child(Input::new(&self.bl_name).small().cleanable(true)),
+                    )
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w(px(200.))
+                            .child(Input::new(&self.bl_url).small().cleanable(true)),
+                    )
+                    .child(
+                        btn_primary(
+                            "custom-bl-add",
+                            if self.bl_busy {
+                                i18n::t("Загрузка…", "Fetching…")
+                            } else {
+                                i18n::t("Добавить и загрузить", "Add & fetch")
+                            },
+                            Some(I::Plus),
+                            p,
+                        )
+                        .h(px(30.))
+                        .flex_shrink_0()
+                        .when(self.bl_busy, |b| b.opacity(0.6).cursor_default())
+                        .on_click(cx.listener(|d, _, w, cx| {
+                            if d.bl_busy {
+                                return;
+                            }
+                            let name = d.bl_name.read(cx).value().trim().to_owned();
+                            let url = d.bl_url.read(cx).value().trim().to_owned();
+                            if name.is_empty() || url.is_empty() {
+                                d.notice = i18n::t(
+                                    "Укажите название и URL блоклиста",
+                                    "Enter blocklist name and URL",
+                                )
+                                .into();
+                                cx.notify();
+                                return;
+                            }
+                            d.bl_busy = true;
+                            d.notice =
+                                i18n::t("Загрузка блоклиста…", "Fetching blocklist…").into();
+                            cx.notify();
+                            let name_bg = name.clone();
+                            let url_bg = url.clone();
+                            cx.spawn_in(w, async move |this, cx| {
+                                let res = cx
+                                    .background_executor()
+                                    .spawn(async move {
+                                        let (text, eps) =
+                                            rivet_windows::blocklists::fetch_url_blocklist(&url_bg)?;
+                                        rivet_windows::blocklists::save_cached(&name_bg, &text)?;
+                                        Ok::<usize, String>(eps.len())
+                                    })
+                                    .await;
+                                let _ = this.update_in(cx, |d, w, cx| {
+                                    d.bl_busy = false;
+                                    match res {
+                                        Ok(count) => {
+                                            let now_unix = std::time::SystemTime::now()
+                                                .duration_since(std::time::UNIX_EPOCH)
+                                                .map(|t| t.as_secs())
+                                                .unwrap_or(0);
+                                            if let Some(existing) = d
+                                                .settings
+                                                .custom_blocklists
+                                                .iter_mut()
+                                                .find(|b| b.name.eq_ignore_ascii_case(&name))
+                                            {
+                                                existing.url = url.clone();
+                                                existing.enabled = true;
+                                                existing.last_updated = now_unix;
+                                                existing.entry_count = count;
+                                            } else {
+                                                d.settings.custom_blocklists.push(
+                                                    rivet_core::CustomBlocklist {
+                                                        name: name.clone(),
+                                                        url: url.clone(),
+                                                        enabled: true,
+                                                        last_updated: now_unix,
+                                                        entry_count: count,
+                                                    },
+                                                );
+                                            }
+                                            d.persist_settings();
+                                            d.bl_name
+                                                .update(cx, |inp, cx| inp.set_value("", w, cx));
+                                            d.bl_url
+                                                .update(cx, |inp, cx| inp.set_value("", w, cx));
+                                            match d.reapply_custom_blocklists_wfp() {
+                                                Ok(()) => {
+                                                    d.notice = if i18n::is_en() {
+                                                        format!(
+                                                            "Blocklist \"{name}\" loaded ({count} IP/CIDR)"
+                                                        )
+                                                    } else {
+                                                        format!(
+                                                            "Блоклист «{name}» загружен ({count} IP/CIDR)"
+                                                        )
+                                                    };
+                                                }
+                                                Err(e) => {
+                                                    d.notice = if i18n::is_en() {
+                                                        format!(
+                                                            "Blocklist loaded, WFP error: {e}"
+                                                        )
+                                                    } else {
+                                                        format!(
+                                                            "Блоклист загружен, ошибка WFP: {e}"
+                                                        )
+                                                    };
+                                                }
+                                            }
+                                        }
+                                        Err(e) => {
+                                            d.notice = if i18n::is_en() {
+                                                format!("Blocklist fetch error: {e}")
+                                            } else {
+                                                format!("Ошибка загрузки блоклиста: {e}")
+                                            };
+                                        }
+                                    }
+                                    cx.notify();
+                                });
+                            })
+                            .detach();
+                        })),
+                    ),
+            );
+
+        let mut any_custom = false;
+        for (idx, bl) in self.settings.custom_blocklists.iter().enumerate() {
+            if !q.is_empty()
+                && !bl.name.to_lowercase().contains(q)
+                && !bl.url.to_lowercase().contains(q)
+            {
+                continue;
+            }
+            any_custom = true;
+            let enabled = bl.enabled;
+            let bl_name_toggle = bl.name.clone();
+            let bl_name_refresh = bl.name.clone();
+            let bl_url_refresh = bl.url.clone();
+            let bl_name_delete = bl.name.clone();
+            custom_section = custom_section.child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_2p5()
+                    .p_2p5()
+                    .rounded_lg()
+                    .bg(rgb(p.surface_alt))
+                    .border_1()
+                    .border_color(rgb(p.border_subtle))
+                    .child(toggle_switch(("custom-bl-sw", idx), enabled, p).on_click(
+                        cx.listener(move |d, _, _, cx| {
+                            if let Some(entry) = d
+                                .settings
+                                .custom_blocklists
+                                .iter_mut()
+                                .find(|b| b.name.eq_ignore_ascii_case(&bl_name_toggle))
+                            {
+                                entry.enabled = !entry.enabled;
+                            }
+                            d.persist_settings();
+                            if let Err(e) = d.reapply_custom_blocklists_wfp() {
+                                d.notice = e;
+                            }
+                            cx.notify();
+                        }),
+                    ))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .flex()
+                            .flex_col()
+                            .gap_0p5()
+                            .child(
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .gap_2()
+                                    .child(
+                                        div()
+                                            .truncate()
+                                            .font_weight(FontWeight::SEMIBOLD)
+                                            .text_color(rgb(if enabled {
+                                                p.text
+                                            } else {
+                                                p.text_muted
+                                            }))
+                                            .child(bl.name.clone()),
+                                    )
+                                    .child(count_pill(
+                                        format!("{} IP/CIDR", bl.entry_count),
+                                        if enabled { p.accent } else { p.text_muted },
+                                        if enabled { p.accent_soft } else { p.surface },
+                                    )),
+                            )
+                            .child(
+                                div()
+                                    .truncate()
+                                    .font_family("Consolas")
+                                    .text_size(px(11.))
+                                    .text_color(rgb(p.text_muted))
+                                    .child(bl.url.clone()),
+                            ),
+                    )
+                    .child(
+                        btn_soft(
+                            ("custom-bl-refresh", idx),
+                            i18n::t("Обновить", "Refresh"),
+                            Some(I::RefreshCw),
+                            p,
+                        )
+                        .h(px(26.))
+                        .px_2()
+                        .text_size(px(11.5))
+                        .when(self.bl_busy, |b| b.opacity(0.6).cursor_default())
+                        .on_click(cx.listener(move |d, _, _, cx| {
+                            if d.bl_busy {
+                                return;
+                            }
+                            d.bl_busy = true;
+                            d.notice = i18n::t(
+                                "Обновление блоклиста…",
+                                "Refreshing blocklist…",
+                            )
+                            .into();
+                            cx.notify();
+                            let name_bg = bl_name_refresh.clone();
+                            let name_ui = bl_name_refresh.clone();
+                            let url_bg = bl_url_refresh.clone();
+                            cx.spawn(async move |this, cx| {
+                                let res = cx
+                                    .background_executor()
+                                    .spawn(async move {
+                                        let (text, eps) =
+                                            rivet_windows::blocklists::fetch_url_blocklist(&url_bg)?;
+                                        rivet_windows::blocklists::save_cached(&name_bg, &text)?;
+                                        Ok::<usize, String>(eps.len())
+                                    })
+                                    .await;
+                                let _ = this.update(cx, |d, cx| {
+                                    d.bl_busy = false;
+                                    match res {
+                                        Ok(count) => {
+                                            let now_unix = std::time::SystemTime::now()
+                                                .duration_since(std::time::UNIX_EPOCH)
+                                                .map(|t| t.as_secs())
+                                                .unwrap_or(0);
+                                            if let Some(entry) = d
+                                                .settings
+                                                .custom_blocklists
+                                                .iter_mut()
+                                                .find(|b| {
+                                                    b.name.eq_ignore_ascii_case(&name_ui)
+                                                })
+                                            {
+                                                entry.last_updated = now_unix;
+                                                entry.entry_count = count;
+                                            }
+                                            d.persist_settings();
+                                            match d.reapply_custom_blocklists_wfp() {
+                                                Ok(()) => {
+                                                    d.notice = if i18n::is_en() {
+                                                        format!(
+                                                            "Blocklist \"{}\" updated ({count} IP/CIDR)",
+                                                            name_ui
+                                                        )
+                                                    } else {
+                                                        format!(
+                                                            "Блоклист «{}» обновлён ({count} IP/CIDR)",
+                                                            name_ui
+                                                        )
+                                                    };
+                                                }
+                                                Err(e) => d.notice = e,
+                                            }
+                                        }
+                                        Err(e) => {
+                                            d.notice = if i18n::is_en() {
+                                                format!("Blocklist refresh error: {e}")
+                                            } else {
+                                                format!("Ошибка обновления блоклиста: {e}")
+                                            };
+                                        }
+                                    }
+                                    cx.notify();
+                                });
+                            })
+                            .detach();
+                        })),
+                    )
+                    .child(
+                        btn_danger(("custom-bl-del", idx), "", Some(I::Trash), p)
+                            .size(px(26.))
+                            .px_0()
+                            .gap_0()
+                            .on_click(cx.listener(move |d, _, _, cx| {
+                                d.settings
+                                    .custom_blocklists
+                                    .retain(|b| !b.name.eq_ignore_ascii_case(&bl_name_delete));
+                                rivet_windows::blocklists::delete_cached(&bl_name_delete);
+                                d.persist_settings();
+                                if let Err(e) = d.reapply_custom_blocklists_wfp() {
+                                    d.notice = e;
+                                } else {
+                                    d.notice = if i18n::is_en() {
+                                        format!("Blocklist \"{}\" removed", bl_name_delete)
+                                    } else {
+                                        format!("Блоклист «{}» удалён", bl_name_delete)
+                                    };
+                                }
+                                cx.notify();
+                            })),
+                    ),
+            );
+        }
+
+        if self.settings.custom_blocklists.is_empty() {
+            custom_section = custom_section.child(
+                div()
+                    .text_size(px(12.))
+                    .text_color(rgb(p.text_muted))
+                    .child(i18n::t(
+                        "Нет пользовательских подписок. Добавьте URL выше, чтобы подключить внешний список IP/CIDR.",
+                        "No custom subscriptions yet. Add a URL above to subscribe to an external IP/CIDR list.",
+                    )),
+            );
+        }
+
+        pane.when(!any && !any_custom, |v| {
+            v.child(div().py_2().text_color(rgb(p.text_muted)).child(i18n::t(
                 "Нет списков по текущему запросу",
                 "No blocklists match the current query",
-            ))
+            )))
         })
+        .child(custom_section)
     }
 
     pub(super) fn table(

@@ -41,6 +41,7 @@ pub struct ResponseEnvelope {
     pub result: Result<Response, IpcError>,
 }
 
+#[allow(clippy::large_enum_variant)]
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(deny_unknown_fields)]
 pub enum Request {

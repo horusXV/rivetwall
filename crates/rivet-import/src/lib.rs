@@ -237,6 +237,8 @@ struct RuleScope {
     is_system: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     blocklist: Option<rivet_policy::BlocklistCategory>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    domains: Vec<String>,
 }
 
 impl From<&Rule> for RuleScope {
@@ -250,6 +252,7 @@ impl From<&Rule> for RuleScope {
             until_pid: r.until_pid,
             is_system: r.is_system,
             blocklist: r.blocklist,
+            domains: r.domains.clone(),
         }
     }
 }
@@ -618,6 +621,7 @@ fn rule(n: Node) -> Result<Rule, String> {
         until_pid: scope.until_pid,
         is_system: scope.is_system,
         blocklist: scope.blocklist,
+        domains: scope.domains,
     })
 }
 

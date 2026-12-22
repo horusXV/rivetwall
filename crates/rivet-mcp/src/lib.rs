@@ -178,6 +178,7 @@ fn serialize_rule(idx: usize, r: &rivet_policy::Rule, enabled: bool) -> Value {
         "family": format!("{:?}", r.family),
         "apps": r.apps,
         "remote": r.remote.iter().map(|e| e.input()).collect::<Vec<_>>(),
+        "domains": r.domains,
         "local": r.local.iter().map(|e| e.input()).collect::<Vec<_>>(),
         "zone": r.zone.map(zone_key),
         "interface_luid": r.interface_luid,
@@ -1455,6 +1456,7 @@ fn tool_create_rule(args: &Value) -> Result<Value, String> {
         until_pid: None,
         is_system: false,
         blocklist: None,
+        domains: Vec::new(),
     };
 
     let (mut model, _) = load_active_model()?;

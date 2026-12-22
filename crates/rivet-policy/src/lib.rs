@@ -133,6 +133,42 @@ pub struct Rule {
     pub is_system: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub blocklist: Option<BlocklistCategory>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub domains: Vec<String>,
+}
+
+/// Parses and validates a list of domain names separated by newlines, `;`, `,`, or whitespace.
+/// Supports exact hostnames (`api.github.com`) and wildcard prefixes (`*.github.com`),
+/// ignoring blank lines, trailing separators, and `#` comments.
+pub fn parse_domains(input: &str) -> Result<Vec<String>, String> {
+    let mut out = Vec::new();
+    for line in input.lines() {
+        let line = line.split('#').next().unwrap_or("");
+        for raw in line.split(|c: char| c == ';' || c == ',' || c.is_whitespace()) {
+            let trimmed = raw.trim().trim_end_matches('.').to_ascii_lowercase();
+            if trimmed.is_empty() {
+                continue;
+            }
+            let host = trimmed.strip_prefix("*.").unwrap_or(&trimmed);
+            if host.is_empty()
+                || !host.contains('.')
+                || host.len() > 253
+                || host.split('.').any(|lbl| {
+                    lbl.is_empty()
+                        || lbl.len() > 63
+                        || lbl.starts_with('-')
+                        || lbl.ends_with('-')
+                        || !lbl.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
+                })
+            {
+                return Err(format!("Некорректный домен: «{raw}»"));
+            }
+            if !out.contains(&trimmed) {
+                out.push(trimmed);
+            }
+        }
+    }
+    Ok(out)
 }
 
 impl Rule {
@@ -155,6 +191,7 @@ impl Rule {
             interface_luid: None,
             is_system: false,
             blocklist: None,
+            domains: Vec::new(),
         }
     }
 
@@ -386,6 +423,78 @@ impl Policy {
         (out, skipped)
     }
 
+    /// Expands rules that specify DNS domains (`rule.domains`) into concrete IP endpoints
+    /// using the supplied resolver. Preserves any port filters from `rule.remote`.
+    /// A domain-only rule whose domains fail to resolve is omitted so it never widens to `*`.
+    pub fn expand_domains<F: Fn(&str) -> Vec<IpAddr>>(&mut self, resolve: F) {
+        let mut next_rules = Vec::with_capacity(self.rules.len());
+        for mut rule in std::mem::take(&mut self.rules) {
+            if rule.domains.is_empty() {
+                next_rules.push(rule);
+                continue;
+            }
+            let explicit_ip_endpoints: Vec<Endpoint> = rule
+                .remote
+                .iter()
+                .filter(|e| e.network.is_some())
+                .cloned()
+                .collect();
+            let port_templates: Vec<(Option<u16>, Option<u16>)> = {
+                let ports: Vec<_> = rule
+                    .remote
+                    .iter()
+                    .filter(|e| e.network.is_none() && e.port.is_some())
+                    .map(|e| (e.port, e.port_end))
+                    .collect();
+                if ports.is_empty() {
+                    vec![(None, None)]
+                } else {
+                    ports
+                }
+            };
+
+            let mut resolved_ips = Vec::new();
+            for dom in &rule.domains {
+                if let Some(base) = dom.strip_prefix("*.") {
+                    for candidate in [base.to_string(), format!("www.{base}")] {
+                        for ip in resolve(&candidate) {
+                            if !resolved_ips.contains(&ip) {
+                                resolved_ips.push(ip);
+                            }
+                        }
+                    }
+                } else {
+                    for ip in resolve(dom) {
+                        if !resolved_ips.contains(&ip) {
+                            resolved_ips.push(ip);
+                        }
+                    }
+                }
+            }
+
+            let mut expanded = explicit_ip_endpoints;
+            for ip in resolved_ips {
+                if (rule.family == Family::V4 && !ip.is_ipv4())
+                    || (rule.family == Family::V6 && !ip.is_ipv6())
+                {
+                    continue;
+                }
+                for &(port, port_end) in &port_templates {
+                    expanded.push(Endpoint {
+                        network: Some(ip.into()),
+                        port,
+                        port_end,
+                    });
+                }
+            }
+            if !expanded.is_empty() {
+                rule.remote = expanded;
+                next_rules.push(rule);
+            }
+        }
+        self.rules = next_rules;
+    }
+
     /// Expands wildcard app patterns into concrete on-disk paths for WFP compilation.
     /// Rules whose app list consisted solely of unmatched wildcards are omitted (never widened to global).
     pub fn expand_wildcards<F: Fn(&str) -> Vec<String>>(&self, resolve: F) -> Self {
@@ -487,12 +596,26 @@ impl std::fmt::Display for Endpoint {
 }
 
 impl Endpoint {
+    pub fn from_parts(network: Option<IpNet>, port: Option<u16>, port_end: Option<u16>) -> Self {
+        Self {
+            network,
+            port,
+            port_end: port
+                .and(port_end)
+                .filter(|&end| port.is_some_and(|s| end > s)),
+        }
+    }
+
     pub fn network(&self) -> Option<IpNet> {
         self.network
     }
 
     pub fn port(&self) -> Option<u16> {
         self.port
+    }
+
+    pub fn port_end(&self) -> Option<u16> {
+        self.port_end
     }
 
     pub fn port_range(&self) -> Option<(u16, u16)> {
@@ -611,5 +734,51 @@ mod tests {
         assert!(policy.has_wildcards());
         let expanded = policy.expand_wildcards(|_| Vec::new());
         assert!(expanded.rules.is_empty());
+    }
+
+    #[test]
+    fn domain_rule_expands_ports_and_never_widens_on_empty_dns() {
+        assert_eq!(
+            parse_domains("api.github.com; *.Example.ORG ").unwrap(),
+            vec!["api.github.com", "*.example.org"]
+        );
+        assert!(parse_domains("not_a_domain").is_err());
+
+        let mut p = Policy::default();
+        let mut r_ok = Rule::default_empty();
+        r_ok.name = "github".into();
+        r_ok.action = Action::Allow;
+        r_ok.remote = vec!["443".parse().unwrap()];
+        r_ok.domains = vec!["api.github.com".into()];
+
+        let mut r_miss = Rule::default_empty();
+        r_miss.name = "missing".into();
+        r_miss.action = Action::Allow;
+        r_miss.domains = vec!["nxdomain.invalid".into()];
+
+        p.rules = vec![r_ok, r_miss];
+        p.expand_domains(|host| {
+            if host == "api.github.com" {
+                vec!["140.82.121.6".parse().unwrap()]
+            } else {
+                Vec::new()
+            }
+        });
+        assert_eq!(p.rules.len(), 1);
+        assert_eq!(p.rules[0].name, "github");
+        let hit = Flow {
+            app: r"C:\Demo\App.exe",
+            direction: Direction::Out,
+            protocol: 6,
+            remote: "140.82.121.6:443".parse().unwrap(),
+        };
+        let wrong_port = Flow {
+            app: r"C:\Demo\App.exe",
+            direction: Direction::Out,
+            protocol: 6,
+            remote: "140.82.121.6:80".parse().unwrap(),
+        };
+        assert_eq!(p.explain(&hit).action, Action::Allow);
+        assert_eq!(p.explain(&wrong_port).action, Action::Block);
     }
 }

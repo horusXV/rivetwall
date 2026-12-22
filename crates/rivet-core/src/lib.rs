@@ -4,7 +4,7 @@ pub mod settings;
 pub use diagnostics::{
     Diagnostic, DocumentDiff, Severity, analyze_document, analyze_draft, diff_documents,
 };
-pub use settings::{AppSettings, TableColumns};
+pub use settings::{AppSettings, CustomBlocklist, TableColumns};
 
 use rivet_import::Profile;
 use rivet_policy::Endpoint;
@@ -22,6 +22,9 @@ fn default_true() -> bool {
 pub struct Document {
     #[serde(default, skip_serializing_if = "rivet_policy::AppZones::is_empty")]
     pub app_zones: rivet_policy::AppZones,
+    /// Trusted SHA-256 hex digests keyed by lowercased executable path (for tamper detection).
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub app_hashes: std::collections::BTreeMap<String, String>,
     pub apps: Vec<String>,
     #[serde(default)]
     pub added: std::collections::BTreeMap<String, u64>,
@@ -81,7 +84,227 @@ pub fn parse_remote(input: &str) -> Result<Vec<Endpoint>, String> {
     if s.is_empty() {
         return Err("Укажите адрес, порт или * для любого адреса".into());
     }
-    s.split(';').map(|part| part.trim().parse()).collect()
+    if s.starts_with([';', ',']) || s.ends_with([';', ',']) {
+        return Err("Пустой элемент в списке адресов".into());
+    }
+    let mut out = Vec::new();
+    for seg in s.split([';', ',']) {
+        let seg = seg.trim();
+        if seg.is_empty() {
+            return Err("Пустой элемент в списке адресов".into());
+        }
+        for tok in seg.split_whitespace() {
+            out.push(tok.parse()?);
+        }
+    }
+    if out.is_empty() {
+        return Err("Укажите адрес, порт или * для любого адреса".into());
+    }
+    Ok(out)
+}
+
+/// Forgiving multi-format list parser for UI inputs:
+/// accepts newlines, blank lines, trailing/mixed commas, semicolons, tabs, spaces, and `#` comments.
+pub fn parse_remote_list(input: &str) -> Result<Vec<Endpoint>, String> {
+    let mut out = Vec::new();
+    let mut saw_wildcard = false;
+    for line in input.lines() {
+        let line = line.split('#').next().unwrap_or("");
+        for raw in line.split(|c: char| c == ';' || c == ',' || c.is_whitespace()) {
+            let token = raw.trim();
+            if token.is_empty() {
+                continue;
+            }
+            if token == "*" {
+                saw_wildcard = true;
+                continue;
+            }
+            let ep: Endpoint = token.parse()?;
+            if !out.contains(&ep) {
+                out.push(ep);
+            }
+        }
+    }
+    if out.is_empty() {
+        if saw_wildcard {
+            return Ok(vec![Endpoint::default()]);
+        }
+        return Err("Укажите адрес, порт или * для любого адреса".into());
+    }
+    if saw_wildcard {
+        return Err("Нельзя смешивать «*» с конкретными адресами".into());
+    }
+    Ok(out)
+}
+
+/// Parses one or more port specifications (`80`, `443`, `8000-8080`) separated by newlines, `;`, `,`, or whitespace.
+/// Ignores blank lines, trailing separators, and `#` comments.
+pub fn parse_ports(input: &str) -> Result<Vec<(u16, Option<u16>)>, String> {
+    let mut out = Vec::new();
+    for line in input.lines() {
+        let line = line.split('#').next().unwrap_or("");
+        for raw in line.split(|c: char| c == ';' || c == ',' || c.is_whitespace()) {
+            let token = raw.trim();
+            if token.is_empty() || token == "*" {
+                continue;
+            }
+            let ep: Endpoint = token.parse()?;
+            if ep.network().is_some() || ep.port().is_none() {
+                return Err(format!("некорректный порт или диапазон «{token}»"));
+            }
+            let pair = (ep.port().unwrap(), ep.port_end());
+            if !out.contains(&pair) {
+                out.push(pair);
+            }
+        }
+    }
+    Ok(out)
+}
+
+/// Combines separate multi-IP/CIDR and multi-port inputs into rule `Endpoint`s.
+/// Supports multi-line lists, trailing commas/semicolons, multiple IPs, multiple ports/ranges,
+/// and their Cartesian combination.
+pub fn combine_remote_inputs(
+    ips_raw: &str,
+    ports_raw: &str,
+    has_domains_or_local: bool,
+) -> Result<Vec<Endpoint>, String> {
+    let ports = parse_ports(ports_raw)?;
+    let has_ip_tokens = ips_raw.lines().any(|line| {
+        line.split('#')
+            .next()
+            .unwrap_or("")
+            .split(|c: char| c == ';' || c == ',' || c.is_whitespace())
+            .any(|t| !t.trim().is_empty())
+    });
+    let ips_trimmed = ips_raw.trim();
+    let ips = if !has_ip_tokens || ips_trimmed == "*" {
+        Vec::new()
+    } else {
+        parse_remote_list(ips_raw)?
+    };
+
+    if ips.is_empty() && ports.is_empty() {
+        if ips_trimmed == "*" || has_domains_or_local {
+            return Ok(vec![Endpoint::default()]);
+        }
+        return Err("Укажите IP, порт, домен или * для любого адреса".into());
+    }
+    if ips.is_empty() {
+        return Ok(ports
+            .into_iter()
+            .map(|(start, end)| Endpoint::from_parts(None, Some(start), end))
+            .collect());
+    }
+    if ports.is_empty() {
+        return Ok(ips);
+    }
+
+    let mut combined = Vec::new();
+    for ep in ips {
+        if ep.port().is_some() {
+            if !combined.contains(&ep) {
+                combined.push(ep);
+            }
+        } else {
+            for &(start, end) in &ports {
+                let merged = Endpoint::from_parts(ep.network(), Some(start), end);
+                if !combined.contains(&merged) {
+                    combined.push(merged);
+                }
+            }
+        }
+    }
+    Ok(combined)
+}
+
+/// Splits existing rule remote endpoints into separate (IP/CIDR list, Ports list) strings for the UI editor.
+pub fn split_remote_for_editor(remote: &[Endpoint], has_domains: bool) -> (String, String) {
+    if remote.is_empty() {
+        return (String::new(), String::new());
+    }
+    if remote.len() == 1 && remote[0] == Endpoint::default() {
+        return (
+            if has_domains {
+                String::new()
+            } else {
+                "*".into()
+            },
+            String::new(),
+        );
+    }
+    if remote
+        .iter()
+        .all(|e| e.network().is_none() && e.port().is_some())
+    {
+        let ports = remote
+            .iter()
+            .map(Endpoint::input)
+            .collect::<Vec<_>>()
+            .join("; ");
+        return (String::new(), ports);
+    }
+    if remote
+        .iter()
+        .all(|e| e.network().is_some() && e.port().is_none())
+    {
+        let ips = remote
+            .iter()
+            .map(Endpoint::input)
+            .collect::<Vec<_>>()
+            .join("; ");
+        return (ips, String::new());
+    }
+
+    // Check if `remote` is an exact Cartesian product of distinct networks x distinct port ranges.
+    if remote
+        .iter()
+        .all(|e| e.network().is_some() && e.port().is_some())
+    {
+        let mut nets = Vec::new();
+        let mut ports = Vec::new();
+        for e in remote {
+            let n = e.network().unwrap();
+            let p = (e.port().unwrap(), e.port_end());
+            if !nets.contains(&n) {
+                nets.push(n);
+            }
+            if !ports.contains(&p) {
+                ports.push(p);
+            }
+        }
+        if nets.len() * ports.len() == remote.len() {
+            let mut is_product = true;
+            for n in &nets {
+                for &(s, e) in &ports {
+                    if !remote.contains(&Endpoint::from_parts(Some(*n), Some(s), e)) {
+                        is_product = false;
+                        break;
+                    }
+                }
+            }
+            if is_product {
+                let ips_str = nets
+                    .into_iter()
+                    .map(|n| Endpoint::from_parts(Some(n), None, None).input())
+                    .collect::<Vec<_>>()
+                    .join("; ");
+                let ports_str = ports
+                    .into_iter()
+                    .map(|(s, e)| Endpoint::from_parts(None, Some(s), e).input())
+                    .collect::<Vec<_>>()
+                    .join("; ");
+                return (ips_str, ports_str);
+            }
+        }
+    }
+
+    let raw = remote
+        .iter()
+        .map(Endpoint::input)
+        .collect::<Vec<_>>()
+        .join("; ");
+    (raw, String::new())
 }
 fn validate_rule(r: &Rule, paths: &HashSet<String>) -> Result<(), String> {
     if r.name.trim().is_empty() || r.name.chars().any(char::is_control) {
@@ -90,7 +313,7 @@ fn validate_rule(r: &Rule, paths: &HashSet<String>) -> Result<(), String> {
     if !matches!(r.protocol, None | Some(1 | 2 | 6 | 17 | 58)) {
         return Err("Допустимы TCP, UDP, IGMP, ICMP и ICMPv6".into());
     }
-    if r.remote.is_empty()
+    if (r.remote.is_empty() && r.domains.is_empty())
         || r.remote.iter().any(|e| !e.valid_for(r.family))
         || r.local.iter().any(|e| !e.valid_for(r.family))
     {
@@ -173,6 +396,7 @@ impl Model {
 
         let doc = Document {
             app_zones: p.policy.app_zones.clone(),
+            app_hashes: std::collections::BTreeMap::new(),
             apps: p.apps,
             added: p.added,
             rules,
@@ -644,6 +868,18 @@ impl Model {
             }
         }
         self.add_system_rules(false);
+        if self.doc.allow_loopback {
+            let offset = self.doc.apps.len();
+            if let Some(pos) =
+                self.doc.rules.iter().position(|r| {
+                    r.is_system && r.name.eq_ignore_ascii_case("Loopback (localhost)")
+                })
+            {
+                self.doc.flags[offset + pos] = true;
+            }
+            self.doc.allow_loopback = false;
+            promoted = true;
+        }
         if promoted {
             self.rebuild();
         }
@@ -976,5 +1212,46 @@ mod tests {
         }
         assert!(m.doc.flags[0]);
         assert!(!m.doc.app_zones.contains_key(&app.to_lowercase()));
+    }
+
+    #[test]
+    fn combine_and_split_multi_ip_port_inputs() {
+        // Multiple IPs + multiple ports/ranges produce Cartesian product and round-trip cleanly.
+        let eps =
+            combine_remote_inputs("1.1.1.1, 8.8.8.8; 10.0.0.0/8", "80, 443; 8000-8080", false)
+                .unwrap();
+        assert_eq!(eps.len(), 9);
+        let (ips, ports) = split_remote_for_editor(&eps, false);
+        assert_eq!(ips, "1.1.1.1/32; 8.8.8.8/32; 10.0.0.0/8");
+        assert_eq!(ports, "80; 443; 8000-8080");
+
+        // Multiple ports with domains (no explicit IPs) stay port-only for DNS expansion.
+        let dom_ports = combine_remote_inputs("", "80; 443; 8443", true).unwrap();
+        assert_eq!(dom_ports.len(), 3);
+        assert!(dom_ports.iter().all(|e| e.network().is_none()));
+        let (d_ips, d_ports) = split_remote_for_editor(&dom_ports, true);
+        assert!(d_ips.is_empty());
+        assert_eq!(d_ports, "80; 443; 8443");
+
+        // Domains only (empty IPs and empty ports) yield wildcard endpoint.
+        let dom_only = combine_remote_inputs("", "", true).unwrap();
+        assert_eq!(dom_only, vec![Endpoint::default()]);
+        let (o_ips, o_ports) = split_remote_for_editor(&dom_only, true);
+        assert!(o_ips.is_empty());
+        assert!(o_ports.is_empty());
+
+        // Multi-line lists with blank lines, trailing commas, and comments.
+        let multiline_ips =
+            "10.0.0.1\n10.0.0.2\n10.0.0.3\n\n10.0.0.4,\n10.0.0.5,\n10.0.0.6,\n# comment\n";
+        let multiline_ports = "80,\n443,\n8000-8080,\n";
+        let multi = combine_remote_inputs(multiline_ips, multiline_ports, false).unwrap();
+        assert_eq!(multi.len(), 6 * 3);
+        let doms =
+            rivet_policy::parse_domains("api.github.com,\n*.example.org\n\ncloudflare.com;\n")
+                .unwrap();
+        assert_eq!(
+            doms,
+            vec!["api.github.com", "*.example.org", "cloudflare.com"]
+        );
     }
 }

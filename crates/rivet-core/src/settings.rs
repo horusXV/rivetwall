@@ -73,6 +73,28 @@ impl Default for TableColumns {
 
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(default)]
+pub struct CustomBlocklist {
+    pub name: String,
+    pub url: String,
+    pub enabled: bool,
+    pub last_updated: u64,
+    pub entry_count: usize,
+}
+
+impl Default for CustomBlocklist {
+    fn default() -> Self {
+        Self {
+            name: String::new(),
+            url: String::new(),
+            enabled: true,
+            last_updated: 0,
+            entry_count: 0,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
 pub struct AppSettings {
     pub check_updates_on_start: bool,
     /// UI language: `"system"`, `"ru"`, or `"en"`.
@@ -113,6 +135,9 @@ pub struct AppSettings {
     pub conn_refresh_secs: u64,
     pub auto_sync_service: bool,
     pub mcp_read_write: bool,
+    pub watch_binary_hashes: bool,
+    pub auto_public_profile: bool,
+    pub custom_blocklists: Vec<CustomBlocklist>,
     pub blocklist_spy: BlocklistMode,
     pub blocklist_update: BlocklistMode,
     pub blocklist_extra: BlocklistMode,
@@ -159,6 +184,9 @@ impl Default for AppSettings {
             conn_refresh_secs: 2,
             auto_sync_service: false,
             mcp_read_write: false,
+            watch_binary_hashes: true,
+            auto_public_profile: false,
+            custom_blocklists: Vec::new(),
             blocklist_spy: BlocklistMode::Disabled,
             blocklist_update: BlocklistMode::Disabled,
             blocklist_extra: BlocklistMode::Disabled,

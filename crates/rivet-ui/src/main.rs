@@ -80,6 +80,12 @@ enum Row {
     Entry(usize),
 }
 
+#[derive(Clone, Copy, PartialEq)]
+enum DashDrag {
+    Horizontal { start_x: f32, start_split: f32 },
+    Vertical { start_y: f32, start_h: f32 },
+}
+
 #[derive(Default)]
 struct ListScroll {
     apps: gpui::UniformListScrollHandle,
@@ -174,6 +180,16 @@ struct Desktop {
         (u32, std::net::SocketAddr, Option<std::net::SocketAddr>),
         (u64, u64),
     >,
+    traffic_history: std::collections::VecDeque<(u64, u64)>,
+    dash_height: f32,
+    dash_split: f32,
+    dash_drag: Option<DashDrag>,
+    last_win_net_cat: Option<rivet_windows::blocklists::WindowsNetCategory>,
+    last_net_cat_check: std::time::Instant,
+    last_domain_refresh: std::time::Instant,
+    bl_name: Entity<InputState>,
+    bl_url: Entity<InputState>,
+    bl_busy: bool,
     log_ip_info:
         std::collections::HashMap<std::net::IpAddr, Option<rivet_windows::ipcheck::IpInfo>>,
     log_ip_pending: std::collections::HashSet<std::net::IpAddr>,
@@ -360,6 +376,90 @@ impl Desktop {
                                         .drain(..this.packet_entries.len().saturating_sub(pkt_cap));
                                     changed = true;
                                 }
+                                // Push block notifications immediately from raw WFP events without
+                                // waiting for the 2-5s log deduplication window.
+                                if this.settings.notifications_enabled && !raw.is_empty() {
+                                    let now_inst = std::time::Instant::now();
+                                    this.muted_alerts.retain(|_, until| *until > now_inst);
+                                    let exclude_sys = this.settings.notify_exclude_system;
+                                    let policy_ref =
+                                        this.applied.as_ref().unwrap_or(&this.model.policy);
+                                    let mut has_fresh_app = false;
+                                    let mut alert_changed = false;
+                                    for ev in &raw {
+                                        let src = ev.source_label.as_deref().unwrap_or("");
+                                        if ev.action != Action::Block
+                                            || ev.timestamp_ms < session_start
+                                            || !src.to_ascii_lowercase().starts_with("rivetwall")
+                                        {
+                                            continue;
+                                        }
+                                        let has_app =
+                                            ev.app.as_deref().is_some_and(|s| !s.is_empty());
+                                        if !has_app && exclude_sys {
+                                            continue;
+                                        }
+                                        let key = log_view::alert_zone_key(
+                                            ev.app.as_deref(),
+                                            ev.remote.ip(),
+                                        );
+                                        if this.muted_alerts.contains_key(&key) {
+                                            continue;
+                                        }
+                                        let agg = rivet_events::AggregatedEvent {
+                                            first_seen_ms: ev.timestamp_ms,
+                                            last_seen_ms: ev.timestamp_ms,
+                                            count: 1,
+                                            app: ev.app.clone(),
+                                            direction: ev.direction,
+                                            protocol: ev.protocol,
+                                            local_addr: ev.local_addr,
+                                            remote: ev.remote,
+                                            action: ev.action,
+                                            filter_id: ev.filter_id,
+                                            layer_id: ev.layer_id,
+                                            source_label: src.to_string(),
+                                            unknown_filter: false,
+                                        };
+                                        if log_view::zone_denied(policy_ref, &agg) {
+                                            continue;
+                                        }
+                                        let key_seen = this.alerts.iter().any(|a| {
+                                            log_view::alert_zone_key(
+                                                a.app.as_deref(),
+                                                a.remote.ip(),
+                                            ) == key
+                                        });
+                                        if let Some(existing) = this.alerts.iter_mut().find(|a| {
+                                            log_view::alert_zone_key(
+                                                a.app.as_deref(),
+                                                a.remote.ip(),
+                                            ) == key
+                                                && a.remote == agg.remote
+                                                && a.protocol == agg.protocol
+                                                && a.direction == agg.direction
+                                        }) {
+                                            existing.count = existing.count.saturating_add(1);
+                                            if agg.last_seen_ms > existing.last_seen_ms {
+                                                existing.last_seen_ms = agg.last_seen_ms;
+                                            }
+                                        } else {
+                                            if !key_seen {
+                                                has_fresh_app = true;
+                                            }
+                                            this.alerts.push(agg);
+                                        }
+                                        alert_changed = true;
+                                    }
+                                    if alert_changed {
+                                        this.alerts.drain(..this.alerts.len().saturating_sub(100));
+                                        if has_fresh_app && this.settings.notification_sound {
+                                            rivet_windows::sound::play_notification_chime();
+                                        }
+                                        this.sync_notify_window(cx);
+                                        changed = true;
+                                    }
+                                }
                                 let now_ms = std::time::SystemTime::now()
                                     .duration_since(std::time::UNIX_EPOCH)
                                     .map(|d| d.as_millis() as u64)
@@ -371,69 +471,6 @@ impl Desktop {
                                 batch.extend(this.event_agg.flush_expired(now_ms));
                                 if !batch.is_empty() {
                                     batch.sort_by_key(|e| e.last_seen_ms);
-                                    if this.settings.notifications_enabled {
-                                        let now_inst = std::time::Instant::now();
-                                        this.muted_alerts.retain(|_, until| *until > now_inst);
-                                        let exclude_sys = this.settings.notify_exclude_system;
-                                        let muted = &this.muted_alerts;
-                                        let prev_alert_apps: std::collections::HashSet<String> =
-                                            this.alerts
-                                                .iter()
-                                                .map(|e| {
-                                                    log_view::alert_zone_key(
-                                                        e.app.as_deref(),
-                                                        e.remote.ip(),
-                                                    )
-                                                })
-                                                .collect();
-                                        let new_alerts: Vec<_> = batch
-                                            .iter()
-                                            .filter(|e| {
-                                                // Only pop up notifications for blocks caused by Rivetwall's own filters.
-                                                // Third-party drops (Windows Defender Firewall, simplewall, VPN kill-switch)
-                                                // cannot be unblocked by Rivetwall and belong in the Log tab only.
-                                                if !e
-                                                    .source_label
-                                                    .to_ascii_lowercase()
-                                                    .starts_with("rivetwall")
-                                                {
-                                                    return false;
-                                                }
-                                                let has_app =
-                                                    e.app.as_deref().is_some_and(|s| !s.is_empty());
-                                                if !has_app && exclude_sys {
-                                                    return false;
-                                                }
-                                                let key = log_view::alert_zone_key(
-                                                    e.app.as_deref(),
-                                                    e.remote.ip(),
-                                                );
-                                                e.action == Action::Block
-                                                    && e.last_seen_ms >= session_start
-                                                    && !muted.contains_key(&key)
-                                                    && !log_view::zone_denied(
-                                                        this.applied
-                                                            .as_ref()
-                                                            .unwrap_or(&this.model.policy),
-                                                        e,
-                                                    )
-                                            })
-                                            .cloned()
-                                            .collect();
-                                        let has_fresh_app = new_alerts.iter().any(|e| {
-                                            let key = log_view::alert_zone_key(
-                                                e.app.as_deref(),
-                                                e.remote.ip(),
-                                            );
-                                            !prev_alert_apps.contains(&key)
-                                        });
-                                        this.alerts.extend(new_alerts);
-                                        this.alerts.drain(..this.alerts.len().saturating_sub(100));
-                                        if has_fresh_app && this.settings.notification_sound {
-                                            rivet_windows::sound::play_notification_chime();
-                                        }
-                                        this.sync_notify_window(cx);
-                                    }
                                     if this.settings.logging_enabled && !this.log_paused {
                                         let log_cap =
                                             this.settings.log_max_entries.clamp(100, 50_000);
@@ -610,6 +647,68 @@ impl Desktop {
                     {
                         this.conn_last_refresh = std::time::Instant::now();
                         this.refresh_connections(cx);
+                    }
+                    // Auto-switch network profile when Windows switches between Public and Private/Domain networks.
+                    if this.settings.auto_public_profile
+                        && this.last_net_cat_check.elapsed() >= std::time::Duration::from_secs(5)
+                    {
+                        this.last_net_cat_check = std::time::Instant::now();
+                        let cat = rivet_windows::blocklists::active_network_category();
+                        if cat != this.last_win_net_cat {
+                            this.last_win_net_cat = cat;
+                            match cat {
+                                Some(rivet_windows::blocklists::WindowsNetCategory::Public)
+                                    if this.model.doc.network_profile
+                                        == rivet_policy::NetworkProfile::Standard =>
+                                {
+                                    this.model.doc.network_profile =
+                                        rivet_policy::NetworkProfile::Public;
+                                    this.model.rebuild();
+                                    this.notice = i18n::t(
+                                        "Авторежим: включён профиль «Публичная сеть»",
+                                        "Auto mode: switched to Public network profile",
+                                    )
+                                    .into();
+                                    changed = true;
+                                }
+                                Some(
+                                    rivet_windows::blocklists::WindowsNetCategory::Private
+                                    | rivet_windows::blocklists::WindowsNetCategory::Domain,
+                                ) if this.model.doc.network_profile
+                                    == rivet_policy::NetworkProfile::Public =>
+                                {
+                                    this.model.doc.network_profile =
+                                        rivet_policy::NetworkProfile::Standard;
+                                    this.model.rebuild();
+                                    this.notice = i18n::t(
+                                        "Авторежим: возвращён «Обычный» сетевой профиль",
+                                        "Auto mode: restored Standard network profile",
+                                    )
+                                    .into();
+                                    changed = true;
+                                }
+                                _ => {}
+                            }
+                        }
+                    }
+                    // Refresh DNS-based domain rules in WFP every 5 minutes while filtering is active.
+                    if this.filtering
+                        && this.last_domain_refresh.elapsed() >= std::time::Duration::from_secs(300)
+                        && this
+                            .model
+                            .policy
+                            .rules
+                            .iter()
+                            .any(|r| !r.domains.is_empty())
+                    {
+                        this.last_domain_refresh = std::time::Instant::now();
+                        let plan = runtime::compile_live(
+                            &this.model.policy,
+                            this.settings.ipcheck_enabled,
+                        );
+                        if let Ok(mut b) = rivet_windows::wfp_live::LiveWfpBackend::open() {
+                            let _ = rivet_wfp::apply_plan(&mut b, &plan);
+                        }
                     }
                     let now_secs = std::time::SystemTime::now()
                         .duration_since(std::time::UNIX_EPOCH)
@@ -1684,6 +1783,14 @@ fn main() -> Result<(), String> {
                         InputState::new(window, cx)
                             .placeholder(i18n::t("Поиск параметров", "Search settings"))
                     });
+                    let bl_name = cx.new(|cx| {
+                        InputState::new(window, cx)
+                            .placeholder(i18n::t("Название (напр. FireHOL)", "Name (e.g. FireHOL)"))
+                    });
+                    let bl_url = cx.new(|cx| {
+                        InputState::new(window, cx)
+                            .placeholder("https://raw.githubusercontent.com/.../list.txt")
+                    });
                     let target = cx.new(|cx| {
                         InputState::new(window, cx).placeholder(i18n::t(
                             "192.168.1.10:443 или [2001:db8::1]:443",
@@ -1750,6 +1857,8 @@ fn main() -> Result<(), String> {
                         cx.observe(&target, |_, _, cx| cx.notify()).detach();
                         cx.observe(&query, |_, _, cx| cx.notify()).detach();
                         cx.observe(&settings_query, |_, _, cx| cx.notify()).detach();
+                        cx.observe(&bl_name, |_, _, cx| cx.notify()).detach();
+                        cx.observe(&bl_url, |_, _, cx| cx.notify()).detach();
                         let mut d = Desktop {
                             settings,
                             system: Default::default(),
@@ -1790,6 +1899,16 @@ fn main() -> Result<(), String> {
                             conn_prev_bytes: std::collections::HashMap::new(),
                             conn_prev_at: None,
                             conn_rates: std::collections::HashMap::new(),
+                            traffic_history: std::collections::VecDeque::with_capacity(48),
+                            dash_height: 122.0,
+                            dash_split: 0.62,
+                            dash_drag: None,
+                            last_win_net_cat: None,
+                            last_net_cat_check: std::time::Instant::now(),
+                            last_domain_refresh: std::time::Instant::now(),
+                            bl_name,
+                            bl_url,
+                            bl_busy: false,
                             log_ip_info: std::collections::HashMap::new(),
                             log_ip_pending: std::collections::HashSet::new(),
                             app_identities: std::collections::HashMap::new(),
