@@ -11,21 +11,9 @@ pub const RELEASES: &str = "https://github.com/horusXV/rivetwall/releases";
 pub const CURRENT: &str = env!("CARGO_PKG_VERSION");
 const MAX_BYTES: usize = 128 * 1024 * 1024;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Package {
-    Setup,
-    Portable,
-}
-
 #[derive(Clone, Debug)]
 pub struct Release {
     version: Version,
-    assets: Vec<Asset>,
-}
-#[derive(Clone, Debug)]
-pub struct Asset {
-    package: Package,
-    name: String,
     path: String,
     size: usize,
     digest: String,
@@ -33,9 +21,6 @@ pub struct Asset {
 impl Release {
     pub fn version(&self) -> &Version {
         &self.version
-    }
-    pub fn asset(&self, package: Package) -> Option<&Asset> {
-        self.assets.iter().find(|a| a.package == package)
     }
 }
 fn network_error(detail: String) -> String {
@@ -80,49 +65,36 @@ fn parse(data: &[u8], current: &str) -> Result<Option<Release>, String> {
         return Ok(None);
     }
     let files = json["assets"].as_array().ok_or("Нет файлов релиза")?;
-    let mut assets = Vec::new();
-    for (package, suffix) in [
-        (Package::Setup, "setup.exe"),
-        (Package::Portable, "win64-portable.zip"),
-    ] {
-        let name = format!("Rivetwall-{version}-{suffix}");
-        let path = format!("/horusXV/rivetwall/releases/download/v{version}/{name}");
-        let Some(file) = files.iter().find(|f| f["name"] == name) else {
-            continue;
-        };
-        if file["browser_download_url"] != format!("https://github.com{path}")
-            || file["state"] != "uploaded"
-        {
-            continue;
-        }
-        let Some(size) = file["size"]
-            .as_u64()
-            .filter(|n| (1..=MAX_BYTES as u64).contains(n))
-        else {
-            continue;
-        };
-        let Some(digest) = file["digest"]
-            .as_str()
-            .and_then(|s| s.strip_prefix("sha256:"))
-            .filter(|s| s.len() == 64 && s.bytes().all(|c| c.is_ascii_hexdigit()))
-        else {
-            continue;
-        };
-        assets.push(Asset {
-            package,
-            name,
-            path,
-            size: size as usize,
-            digest: digest.to_ascii_lowercase(),
-        });
+    let name = format!("Rivetwall-{version}-win64.exe");
+    let path = format!("/horusXV/rivetwall/releases/download/v{version}/{name}");
+    let file = files
+        .iter()
+        .find(|f| f["name"] == name)
+        .ok_or("В выпуске нет файла для прямого обновления. Повторите проверку позже")?;
+    if file["browser_download_url"] != format!("https://github.com{path}")
+        || file["state"] != "uploaded"
+    {
+        return Err("Не удалось подтвердить адрес файла обновления".into());
     }
-    if assets.is_empty() {
-        return Err("В релизе нет файлов с подтверждённым размером и SHA-256".into());
-    }
-    Ok(Some(Release { version, assets }))
+    let size = file["size"]
+        .as_u64()
+        .filter(|n| (1..=MAX_BYTES as u64).contains(n))
+        .ok_or("Некорректный размер обновления")? as usize;
+    let digest = file["digest"]
+        .as_str()
+        .and_then(|s| s.strip_prefix("sha256:"))
+        .filter(|s| s.len() == 64 && s.bytes().all(|c| c.is_ascii_hexdigit()))
+        .ok_or("Нет SHA-256 файла обновления")?
+        .to_ascii_lowercase();
+    Ok(Some(Release {
+        version,
+        path,
+        size,
+        digest,
+    }))
 }
 
-impl Asset {
+impl Release {
     fn verify(&self, bytes: &[u8]) -> Result<(), String> {
         if bytes.len() != self.size || format!("{:x}", Sha256::digest(bytes)) != self.digest {
             return Err("Размер или SHA-256 не совпадает. Обновление отменено".into());
@@ -130,95 +102,106 @@ impl Asset {
         Ok(())
     }
     pub fn download(&self) -> Result<Download, String> {
-        let bytes = crate::http::get("github.com", &self.path, true, self.size, 30000)
+        let target = std::env::current_exe().map_err(|e| e.to_string())?;
+        let bytes = crate::http::get("github.com", &self.path, true, self.size, 90000)
             .map_err(network_error)?;
-        self.verify(&bytes)?;
-        let base = std::env::var_os("LOCALAPPDATA")
-            .map(PathBuf::from)
-            .ok_or("Нет LOCALAPPDATA")?
-            .join("Rivetwall")
-            .join("Updates");
-        self.store(&base, &bytes)
+        self.stage(&target, &bytes)
     }
-    fn store(&self, base: &Path, bytes: &[u8]) -> Result<Download, String> {
-        std::fs::create_dir_all(base).map_err(|e| e.to_string())?;
+    fn stage(&self, target: &Path, bytes: &[u8]) -> Result<Download, String> {
+        self.verify(bytes)?;
         let id =
             unsafe { windows::Win32::System::Com::CoCreateGuid() }.map_err(|e| e.to_string())?;
-        let dir = base.join(format!("release-{id:?}"));
-        std::fs::create_dir(&dir).map_err(|e| e.to_string())?;
-        let path = dir.join(&self.name);
-        let mut download = Download {
-            path: path.clone(),
-            asset: self.clone(),
-            cleanup: true,
+        let id = format!("{:032x}", id.to_u128());
+        let path = target.with_file_name(format!(".rivetwall-{id}.new"));
+        let mut file = std::fs::File::create_new(&path).map_err(|e| {
+            format!("Нет доступа к папке программы. Запустите Rivetwall от администратора · {e}")
+        })?;
+        let staged = Download {
+            target: target.to_owned(),
+            path,
+            id,
+            release: self.clone(),
         };
-        let mut file = std::fs::File::create_new(&path).map_err(|e| e.to_string())?;
-        file.write_all(bytes)
-            .and_then(|_| file.sync_all())
-            .map_err(|e| e.to_string())?;
+        let write = file.write_all(bytes).and_then(|_| file.sync_all());
         drop(file);
-        download.cleanup = self.package == Package::Setup;
-        Ok(download)
+        write.map_err(|e| e.to_string())?;
+        Ok(staged)
     }
 }
 
 pub struct Download {
+    target: PathBuf,
     path: PathBuf,
-    asset: Asset,
-    cleanup: bool,
+    id: String,
+    release: Release,
 }
 impl Drop for Download {
     fn drop(&mut self) {
-        if self.cleanup {
-            let _ = std::fs::remove_file(&self.path);
-            if let Some(dir) = self.path.parent() {
-                let _ = std::fs::remove_dir(dir);
-            }
-        }
+        let _ = std::fs::remove_file(&self.path);
     }
 }
+
+fn backup(target: &Path, id: &str) -> PathBuf {
+    target.with_file_name(format!(".rivetwall-{id}.previous"))
+}
+
+// The old image is locked until the previous process has exited. Only accept
+// our random identifier, never a path supplied by the command line.
+pub fn finish_restart(id: &str) {
+    if id.len() == 32
+        && id.bytes().all(|c| c.is_ascii_hexdigit())
+        && let Ok(target) = std::env::current_exe()
+    {
+        let _ = std::fs::remove_file(backup(&target, id));
+    }
+}
+
 impl Download {
-    pub fn path(&self) -> &Path {
-        &self.path
-    }
-    pub fn package(&self) -> Package {
-        self.asset.package
-    }
-    pub fn launch(&mut self) -> Result<(), String> {
+    fn verified_file(&self, path: &Path, share: u32) -> Result<std::fs::File, String> {
         use std::{io::Read, os::windows::fs::OpenOptionsExt};
-        use windows::{
-            Win32::UI::{Shell::ShellExecuteW, WindowsAndMessaging::SW_SHOWNORMAL},
-            core::{HSTRING, PCWSTR, w},
-        };
-        if self.package() != Package::Setup || !self.cleanup {
-            return Err("Нет установщика".into());
-        }
-        // Deny writes and deletion between the final hash check and ShellExecute.
-        let mut file = std::fs::OpenOptions::new()
+        let file = std::fs::OpenOptions::new()
             .read(true)
-            .share_mode(1)
-            .open(&self.path)
+            .share_mode(share)
+            .open(path)
             .map_err(|e| e.to_string())?;
         let mut bytes = Vec::new();
-        (&mut file)
-            .take(self.asset.size as u64 + 1)
+        (&file)
+            .take(self.release.size as u64 + 1)
             .read_to_end(&mut bytes)
             .map_err(|e| e.to_string())?;
-        self.asset.verify(&bytes)?;
-        let rc = unsafe {
-            ShellExecuteW(
-                None,
-                w!("open"),
-                &HSTRING::from(self.path.as_os_str()),
-                PCWSTR::null(),
-                &HSTRING::from(self.path.parent().unwrap().as_os_str()),
-                SW_SHOWNORMAL,
-            )
-        };
-        if rc.0 as isize <= 32 {
-            return Err("Windows не запустила установщик или запуск отменён".into());
+        self.release.verify(&bytes)?;
+        Ok(file)
+    }
+    pub fn install(self) -> Result<(), String> {
+        self.replace(|target, id| {
+            std::process::Command::new(target)
+                .arg("--no-uac")
+                .arg(format!("--updated={id}"))
+                .spawn()
+                .map(|_| ())
+                .map_err(|e| format!("Не удалось запустить обновление · {e}"))
+        })
+    }
+    fn replace(self, start: impl FnOnce(&Path, &str) -> Result<(), String>) -> Result<(), String> {
+        // Windows permits renaming a running image on its own volume.
+        // Allow rename but deny writes, then lock the final name through CreateProcess.
+        let staged = self.verified_file(&self.path, 1 | 4)?;
+        let old = backup(&self.target, &self.id);
+        std::fs::rename(&self.target, &old)
+            .map_err(|e| format!("Не удалось заменить программу · {e}"))?;
+        let result = std::fs::rename(&self.path, &self.target)
+            .map_err(|e| e.to_string())
+            .and_then(|_| {
+                let _locked = self.verified_file(&self.target, 1)?;
+                start(&self.target, &self.id)
+            });
+        drop(staged);
+        if let Err(error) = result {
+            std::fs::rename(&old, &self.target).map_err(|e| {
+                format!("{error}. Восстановите программу из {} · {e}", old.display())
+            })?;
+            return Err(error);
         }
-        self.cleanup = false;
         Ok(())
     }
 }
@@ -229,7 +212,7 @@ mod tests {
     use serde_json::json;
 
     fn metadata() -> Value {
-        let files = ["setup.exe", "win64-portable.zip"].map(|suffix| {
+        let files = ["win64.exe", "setup.exe", "win64-portable.zip"].map(|suffix| {
             let name = format!("Rivetwall-1.10.0-{suffix}");
             json!({"name":name,"browser_download_url":format!("{RELEASES}/download/v1.10.0/{name}"),
                "size":3,"state":"uploaded","digest":format!("sha256:{:x}",Sha256::digest(b"abc"))})
@@ -251,9 +234,7 @@ mod tests {
                     .is_none()
             );
         }
-        for kind in [Package::Setup, Package::Portable] {
-            assert!(latest.asset(kind).is_some());
-        }
+        assert!(latest.path.ends_with("/Rivetwall-1.10.0-win64.exe"));
     }
     #[test]
     fn rejects_drafts_previews_and_invalid_metadata() {
@@ -285,46 +266,102 @@ mod tests {
         ] {
             let mut data = metadata();
             data["assets"][0][key] = bad;
-            let r = read(&data).unwrap().unwrap();
-            assert!(r.asset(Package::Setup).is_none());
-            assert!(r.asset(Package::Portable).is_some());
-            data["assets"].as_array_mut().unwrap().pop();
             assert!(read(&data).is_err());
         }
     }
     #[test]
     fn verifies_size_and_digest_and_detects_changes_before_launch() {
         let release = read(&metadata()).unwrap().unwrap();
-        let asset = release.asset(Package::Setup).unwrap();
-        assert!(asset.verify(b"ab").is_err());
-        assert!(asset.verify(b"abd").is_err());
-        asset.verify(b"abc").unwrap();
-        let mut file = asset.store(&std::env::temp_dir(), b"abc").unwrap();
-        let path = file.path().to_owned();
+        assert!(release.verify(b"ab").is_err());
+        assert!(release.verify(b"abd").is_err());
+        let dir = std::env::temp_dir().join(format!("rivet-update-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let target = dir.join("Проверка.exe");
+        std::fs::write(&target, b"old").unwrap();
+        let file = release.stage(&target, b"abc").unwrap();
+        let path = file.path.clone();
         std::fs::write(&path, b"xyz").unwrap();
-        assert!(file.launch().unwrap_err().contains("SHA-256"));
-        drop(file);
+        assert!(
+            file.replace(|_, _| panic!())
+                .unwrap_err()
+                .contains("SHA-256")
+        );
         assert!(!path.exists());
+        assert_eq!(std::fs::read(&target).unwrap(), b"old");
+        let file = release.stage(&target, b"abc").unwrap();
+        assert!(file.replace(|_, _| Err("failed".into())).is_err());
+        assert_eq!(std::fs::read(&target).unwrap(), b"old");
+        let file = release.stage(&target, b"abc").unwrap();
+        let old = backup(&target, &file.id);
+        file.replace(|new, _| {
+            assert_eq!(std::fs::read(new).unwrap(), b"abc");
+            Ok(())
+        })
+        .unwrap();
+        assert_eq!(std::fs::read(&old).unwrap(), b"old");
+        std::fs::remove_file(old).unwrap();
+        std::fs::remove_file(target).unwrap();
+        std::fs::remove_dir(dir).unwrap();
     }
+
     #[test]
-    #[ignore = "Set RIVET_RELEASE_DIR to a downloaded release with release.json"]
-    fn verify_release_files() {
-        let dir = PathBuf::from(std::env::var_os("RIVET_RELEASE_DIR").unwrap());
-        let data = std::fs::read(dir.join("release.json")).unwrap();
-        let release = parse(&data, "0.0.0").unwrap().unwrap();
-        for kind in [Package::Setup, Package::Portable] {
-            let asset = release.asset(kind).unwrap();
-            let bytes = std::fs::read(dir.join(&asset.name)).unwrap();
-            asset.verify(&bytes).unwrap();
+    fn replaces_a_running_copy_and_starts_the_new_image() {
+        use std::{fs, process::Command};
+        let exe = std::env::current_exe().unwrap();
+        let dir = std::env::temp_dir().join(format!("rivet-swap-{}", std::process::id()));
+        fs::create_dir(&dir).unwrap();
+        let target = dir.join("Rivetwall.exe");
+        fs::copy(&exe, &target).unwrap();
+        let status = Command::new(&target)
+            .args([
+                "--ignored",
+                "--exact",
+                "updates::tests::running_copy",
+                "--nocapture",
+            ])
+            .env("RIVET_SWAP_TEST_DIR", &dir)
+            .status()
+            .unwrap();
+        assert!(status.success());
+        assert!(dir.join("started").exists());
+        for item in fs::read_dir(&dir).unwrap() {
+            fs::remove_file(item.unwrap().path()).unwrap();
         }
+        fs::remove_dir(dir).unwrap();
     }
+
     #[test]
-    #[ignore = "Uses the public GitHub API and downloads the latest installer without running it"]
+    #[ignore = "Only invoked inside an isolated copy of the test executable"]
+    fn running_copy() {
+        let target = std::env::current_exe().unwrap();
+        let dir = PathBuf::from(std::env::var_os("RIVET_SWAP_TEST_DIR").unwrap());
+        assert_eq!(target, dir.join("Rivetwall.exe"));
+        let bytes = std::fs::read(&target).unwrap();
+        let mut release = read(&metadata()).unwrap().unwrap();
+        release.size = bytes.len();
+        release.digest = format!("{:x}", Sha256::digest(&bytes));
+        release
+            .stage(&target, &bytes)
+            .unwrap()
+            .replace(|path, _| {
+                let status = std::process::Command::new(path)
+                    .args(["--list", "missing_test"])
+                    .status()
+                    .unwrap();
+                assert!(status.success());
+                std::fs::write(dir.join("started"), b"ok").unwrap();
+                Ok(())
+            })
+            .unwrap();
+    }
+
+    #[test]
+    #[ignore = "Requires a published direct-update executable"]
     fn github_download() {
-        let data = super::metadata().unwrap();
-        let release = parse(&data, "0.0.0").unwrap().unwrap();
-        let asset = release.asset(Package::Setup).unwrap();
-        let file = asset.download().unwrap();
-        asset.verify(&std::fs::read(file.path()).unwrap()).unwrap();
+        let release = parse(&super::metadata().unwrap(), "0.0.0")
+            .unwrap()
+            .unwrap();
+        let file = release.download().unwrap();
+        release.verify(&std::fs::read(&file.path).unwrap()).unwrap();
     }
 }

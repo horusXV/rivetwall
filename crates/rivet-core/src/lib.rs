@@ -87,8 +87,8 @@ fn validate_rule(r: &Rule, paths: &HashSet<String>) -> Result<(), String> {
     if r.name.trim().is_empty() || r.name.chars().any(char::is_control) {
         return Err("Укажите название правила".into());
     }
-    if !matches!(r.protocol, None | Some(1 | 6 | 17 | 58)) {
-        return Err("Допустимы TCP, UDP, ICMP и ICMPv6".into());
+    if !matches!(r.protocol, None | Some(1 | 2 | 6 | 17 | 58)) {
+        return Err("Допустимы TCP, UDP, IGMP, ICMP и ICMPv6".into());
     }
     if r.remote.is_empty()
         || r.remote.iter().any(|e| !e.valid_for(r.family))
@@ -96,10 +96,11 @@ fn validate_rule(r: &Rule, paths: &HashSet<String>) -> Result<(), String> {
     {
         return Err("Адрес несовместим с семейством IP".into());
     }
-    if r.apps
-        .iter()
-        .any(|a| !a.contains(['*', '?']) && !paths.contains(&a.to_lowercase()))
-    {
+    if r.apps.iter().any(|a| {
+        !a.contains(['*', '?'])
+            && !paths.contains(&a.to_lowercase())
+            && !(r.is_system && valid_path(a))
+    }) {
         return Err("Неизвестное приложение".into());
     }
     Ok(())
@@ -144,6 +145,10 @@ impl Model {
     pub fn new(mut p: Profile) -> Self {
         let mut seen: HashSet<_> = p.apps.iter().map(|a| a.to_lowercase()).collect();
         for r in p.policy.rules.iter().chain(&p.disabled) {
+            // A service in the system catalog does not create a user application.
+            if r.is_system {
+                continue;
+            }
             for path in &r.apps {
                 if seen.insert(path.to_lowercase()) {
                     p.apps.push(path.clone())
@@ -271,14 +276,51 @@ impl Model {
         zone: rivet_policy::NetworkZone,
         action: rivet_policy::Action,
     ) -> Result<usize, String> {
+        use rivet_policy::{Action, NetworkZone};
+        const ALL: [NetworkZone; 5] = [
+            NetworkZone::Loopback,
+            NetworkZone::Lan,
+            NetworkZone::LinkLocal,
+            NetworkZone::Cgnat,
+            NetworkZone::Wan,
+        ];
         let i = self.add_app(path)?;
-        self.doc
-            .app_zones
-            .entry(path.to_lowercase())
-            .or_default()
-            .insert(zone, action);
+        let key = path.to_lowercase();
+        let entry = self.doc.app_zones.entry(key.clone()).or_default();
+        entry.insert(zone, action);
+        if ALL.iter().all(|z| entry.get(z) == Some(&Action::Block)) {
+            self.doc.flags[i] = false;
+        } else if ALL.iter().all(|z| entry.get(z) == Some(&Action::Allow)) {
+            self.doc.flags[i] = true;
+            self.doc.app_zones.remove(&key);
+        }
         self.rebuild();
         Ok(i)
+    }
+
+    pub fn block_app_all(&mut self, i: usize) -> bool {
+        use rivet_policy::{Action, NetworkZone};
+        let Some(path) = self.doc.apps.get(i).cloned() else {
+            return false;
+        };
+        let key = path.to_lowercase();
+        let mut zones = rivet_policy::ZoneAccess::new();
+        for z in [
+            NetworkZone::Loopback,
+            NetworkZone::Lan,
+            NetworkZone::LinkLocal,
+            NetworkZone::Cgnat,
+            NetworkZone::Wan,
+        ] {
+            zones.insert(z, Action::Block);
+        }
+        let changed = self.doc.flags[i] || self.doc.app_zones.get(&key) != Some(&zones);
+        self.doc.flags[i] = false;
+        self.doc.app_zones.insert(key, zones);
+        if changed {
+            self.rebuild();
+        }
+        changed
     }
 
     pub fn clear_app_zone(&mut self, path: &str, zone: rivet_policy::NetworkZone) {
@@ -399,6 +441,9 @@ impl Model {
         if i >= self.doc.rules.len() {
             return Err("Правило не найдено".into());
         }
+        if self.doc.rules[i].is_system && self.doc.rules[i].blocklist.is_none() {
+            return Err("Системные правила нельзя удалять".into());
+        }
         self.doc.rules.remove(i);
         self.doc.flags.remove(self.doc.apps.len() + i);
         self.rebuild();
@@ -497,18 +542,28 @@ impl Model {
     ) -> rivet_policy::BlocklistMode {
         use rivet_policy::{Action, BlocklistMode};
         let offset = self.doc.apps.len();
-        self.doc
-            .rules
-            .iter()
-            .enumerate()
-            .find(|(i, r)| self.doc.flags[offset + i] && r.name.starts_with(category.prefix()))
-            .map_or(BlocklistMode::Disabled, |(_, r)| {
-                if r.action == Action::Block {
-                    BlocklistMode::Block
-                } else {
-                    BlocklistMode::Allow
-                }
-            })
+        let mut active = self.doc.rules.iter().enumerate().filter(|(i, r)| {
+            self.doc.flags[offset + i] && r.blocklist_category() == Some(category)
+        });
+        let Some((_, first)) = active.next() else {
+            return BlocklistMode::Disabled;
+        };
+        let mut expected = rivet_policy::blocklist_rules(category, first.action);
+        for rule in std::iter::once(first).chain(active.map(|(_, r)| r)) {
+            let mut entry = rule.clone();
+            entry.blocklist = Some(category);
+            let Some(pos) = expected.iter().position(|r| r == &entry) else {
+                return BlocklistMode::Mixed;
+            };
+            expected.swap_remove(pos);
+        }
+        if !expected.is_empty() {
+            BlocklistMode::Mixed
+        } else if first.action == Action::Block {
+            BlocklistMode::Block
+        } else {
+            BlocklistMode::Allow
+        }
     }
     /// Applies one of simplewall's 3 blocklist categories (Disabled / Allow / Block).
     pub fn apply_blocklist(
@@ -516,10 +571,12 @@ impl Model {
         category: rivet_policy::BlocklistCategory,
         mode: rivet_policy::BlocklistMode,
     ) {
-        let prefix = category.prefix();
+        if mode == rivet_policy::BlocklistMode::Mixed {
+            return;
+        }
         let mut idx = 0;
         while idx < self.doc.rules.len() {
-            if self.doc.rules[idx].name.starts_with(prefix) {
+            if self.doc.rules[idx].blocklist_category() == Some(category) {
                 self.doc.rules.remove(idx);
                 self.doc.flags.remove(self.doc.apps.len() + idx);
             } else {
@@ -527,6 +584,7 @@ impl Model {
             }
         }
         let action = match mode {
+            rivet_policy::BlocklistMode::Mixed => unreachable!(),
             rivet_policy::BlocklistMode::Disabled => {
                 self.rebuild();
                 return;
@@ -565,8 +623,35 @@ impl Model {
         analyze_document(&self.doc, now_unix)
     }
 
-    /// Seeds built-in Windows system rules (DHCP, DNS, NTP, Loopback, ICMP, mDNS, SSDP, Mesh-VPN) idempotently.
+    /// Seed a new profile with the configured defaults.
     pub fn ensure_system_rules(&mut self) -> usize {
+        self.add_system_rules(true)
+    }
+
+    /// Complete the desktop catalog without changing the active policy or
+    /// committing a revision just because an existing profile was opened.
+    pub fn complete_system_catalog(&mut self) {
+        let clean = !self.dirty();
+        let mut promoted = false;
+        for existing in &mut self.doc.rules {
+            if !existing.is_system
+                && existing.blocklist.is_none()
+                && rivet_policy::system_rule_by_name(&existing.name)
+                    .is_some_and(|tpl| tpl.is_system)
+            {
+                existing.is_system = true;
+                promoted = true;
+            }
+        }
+        self.add_system_rules(false);
+        if promoted {
+            self.rebuild();
+        }
+        if clean {
+            self.saved = self.doc.clone();
+        }
+    }
+    fn add_system_rules(&mut self, defaults: bool) -> usize {
         let mut added = 0;
         for (rule, enabled) in rivet_policy::system_rules() {
             if self.doc.rules.iter().any(|existing| {
@@ -575,7 +660,7 @@ impl Model {
                 continue;
             }
             self.doc.rules.push(rule);
-            self.doc.flags.push(enabled);
+            self.doc.flags.push(defaults && enabled);
             added += 1;
         }
         if added > 0 {
@@ -689,6 +774,86 @@ mod tests {
         }
     }
     #[test]
+    fn catalog_keeps_scopes_flags_and_user_rules_across_formats() {
+        let mut m =
+            Model::new(rivet_import::parse(include_bytes!("../../../fixtures/empty.xml")).unwrap());
+        let expected_total = rivet_policy::system_rules().len();
+        let expected_enabled = rivet_policy::system_rules()
+            .into_iter()
+            .filter(|(_, on)| *on)
+            .count();
+        assert_eq!(m.ensure_system_rules(), expected_total);
+        assert_eq!(m.policy.rules.len(), expected_enabled);
+        assert!(m.doc.apps.is_empty());
+        assert!(m.doc.rules.iter().all(|r| r.is_system));
+        let lookup = |name: &str| m.doc.rules.iter().find(|r| r.name == name).unwrap();
+        assert_eq!(lookup("IGMP").protocol, Some(2));
+        assert_eq!(lookup("ICMPv4").protocol, Some(1));
+        assert_eq!(lookup("IMAP").remote.len(), 2);
+        assert_eq!(lookup("POP3").remote.len(), 2);
+        assert_eq!(lookup("SMTP").remote.len(), 4);
+        assert_eq!(lookup("DHCP").local.len(), 2);
+        assert_eq!(lookup("SMB [inbound]").local[0].input(), "445");
+        assert_eq!(lookup("RDP [inbound]").local[0].input(), "3389");
+        assert_eq!(
+            lookup("Windows Update Delivery service").apps,
+            ["DoSvc", "UsoSvc"]
+        );
+        assert_eq!(lookup("Printer Service").apps, ["Spooler"]);
+        assert_eq!(lookup("mDNS").remote.len(), 2);
+        assert!(m.remove_rule(0).is_err());
+        assert_eq!(Model::from_backup(&m.backup().unwrap()).unwrap().doc, m.doc);
+        let xml = rivet_import::export_xml(&m.to_profile());
+        let p = rivet_import::parse(xml.as_bytes()).unwrap();
+        assert_eq!(p.policy.rules, m.policy.rules);
+        assert_eq!(p.disabled.len(), expected_total - expected_enabled);
+    }
+    #[test]
+    fn filling_an_existing_profile_does_not_enable_rules_or_change_apps() {
+        let mut m =
+            Model::new(rivet_import::parse(include_bytes!("../../../fixtures/demo.xml")).unwrap());
+        let old = m.doc.clone();
+        let active = m.policy.rules.clone();
+        m.complete_system_catalog();
+        m.complete_system_catalog();
+        assert_eq!(
+            m.doc.rules.len(),
+            old.rules.len() + rivet_policy::system_rules().len()
+        );
+        assert_eq!(m.doc.apps, old.apps);
+        assert_eq!(m.policy.rules, active);
+        assert!(!m.dirty());
+        m.backup().unwrap();
+    }
+    #[test]
+    fn category_changes_preserve_user_names_and_recognize_legacy_and_mixed_states() {
+        use rivet_policy::{BlocklistCategory::Spyware, BlocklistMode as Mode};
+        let mut m =
+            Model::new(rivet_import::parse(include_bytes!("../../../fixtures/empty.xml")).unwrap());
+        let mut user = rivet_policy::blocklist_rules(Spyware, Action::Block).remove(0);
+        user.is_system = false;
+        user.blocklist = None;
+        m.put_rule(None, user.clone()).unwrap();
+        assert_eq!(m.blocklist_mode(Spyware), Mode::Disabled);
+        m.apply_blocklist(Spyware, Mode::Allow);
+        assert_eq!(m.blocklist_mode(Spyware), Mode::Allow);
+        for r in &mut m.doc.rules {
+            r.blocklist = None;
+        }
+        assert_eq!(m.blocklist_mode(Spyware), Mode::Allow);
+        m.doc.flags[1] = false;
+        assert_eq!(m.blocklist_mode(Spyware), Mode::Mixed);
+        m.apply_blocklist(Spyware, Mode::Block);
+        assert_eq!(m.blocklist_mode(Spyware), Mode::Block);
+        let xml = rivet_import::export_xml(&m.to_profile());
+        let mut loaded = Model::new(rivet_import::parse(xml.as_bytes()).unwrap());
+        assert_eq!(loaded.blocklist_mode(Spyware), Mode::Block);
+        loaded.apply_blocklist(Spyware, Mode::Disabled);
+        assert_eq!(loaded.doc.rules, vec![user]);
+        assert_eq!(loaded.doc.flags, vec![true]);
+    }
+
+    #[test]
     fn undo_resets_blocklist_mode() {
         use rivet_policy::{BlocklistCategory::Spyware, BlocklistMode};
         let mut m =
@@ -772,5 +937,44 @@ mod tests {
                 .count(),
             0
         );
+    }
+
+    #[test]
+    fn block_app_all_and_five_zone_normalization_avoid_contradictions() {
+        use rivet_policy::NetworkZone;
+        let mut m =
+            Model::new(rivet_import::parse(include_bytes!("../../../fixtures/demo.xml")).unwrap());
+        let app = m.doc.apps[0].clone();
+        let rules_before = m.doc.rules.len();
+        m.set_app_access(0, true);
+        m.rebuild();
+        assert!(m.doc.flags[0]);
+
+        // Blocking all 5 zones clears general access without creating a rule.
+        assert!(m.block_app_all(0));
+        assert!(!m.doc.flags[0]);
+        assert_eq!(m.doc.rules.len(), rules_before);
+        for addr in ["127.0.0.1:443", "192.168.1.1:443", "203.0.113.1:443"] {
+            let f = Flow {
+                app: &app,
+                direction: Direction::Out,
+                protocol: 6,
+                remote: addr.parse().unwrap(),
+            };
+            assert_eq!(m.policy.explain(&f).action, Action::Block);
+        }
+
+        // Allowing all 5 zones individually normalizes to general access (no redundant zone map).
+        for z in [
+            NetworkZone::Loopback,
+            NetworkZone::Lan,
+            NetworkZone::LinkLocal,
+            NetworkZone::Cgnat,
+            NetworkZone::Wan,
+        ] {
+            m.set_app_zone(&app, z, Action::Allow).unwrap();
+        }
+        assert!(m.doc.flags[0]);
+        assert!(!m.doc.app_zones.contains_key(&app.to_lowercase()));
     }
 }

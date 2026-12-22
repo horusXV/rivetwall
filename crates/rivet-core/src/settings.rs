@@ -110,6 +110,7 @@ pub struct AppSettings {
     pub auto_refresh_connections: bool,
     pub conn_refresh_secs: u64,
     pub auto_sync_service: bool,
+    pub mcp_read_write: bool,
     pub blocklist_spy: BlocklistMode,
     pub blocklist_update: BlocklistMode,
     pub blocklist_extra: BlocklistMode,
@@ -154,6 +155,7 @@ impl Default for AppSettings {
             auto_refresh_connections: true,
             conn_refresh_secs: 2,
             auto_sync_service: false,
+            mcp_read_write: false,
             blocklist_spy: BlocklistMode::Disabled,
             blocklist_update: BlocklistMode::Disabled,
             blocklist_extra: BlocklistMode::Disabled,
@@ -207,6 +209,8 @@ mod tests {
         assert_eq!(settings.log_dedup_secs, 3);
         assert!(settings.auto_refresh_connections);
         assert!(!settings.auto_sync_service);
+        assert!(!settings.mcp_read_write);
+        settings.mcp_read_write = true;
         settings.system_theme = true;
         settings.system_accent = true;
         settings.accent_rgb = Some(0xaa4433);

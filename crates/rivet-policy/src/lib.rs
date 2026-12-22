@@ -131,6 +131,8 @@ pub struct Rule {
     pub interface_luid: Option<u64>,
     #[serde(default)]
     pub is_system: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub blocklist: Option<BlocklistCategory>,
 }
 
 impl Rule {
@@ -152,6 +154,7 @@ impl Rule {
             zone: None,
             interface_luid: None,
             is_system: false,
+            blocklist: None,
         }
     }
 

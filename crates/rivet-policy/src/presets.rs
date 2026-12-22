@@ -34,323 +34,131 @@ impl NetworkProfile {
     }
 }
 
-fn sys_rule(
-    name: &str,
-    protocol: Option<u8>,
-    direction: Direction,
-    family: Family,
-    remote: &[&str],
-    zone: Option<NetworkZone>,
-    comment: &str,
+// simplewall bin/profile_internal.xml (v1.0.0 tree). Service-host and kernel
+// targets are explicit so a missing application never grants every process access.
+// name, new-profile default, direction, IP protocol (0 = any), remote, local, targets
+type Template = (
+    &'static str,
+    bool,
+    Direction,
+    u8,
+    &'static str,
+    &'static str,
+    &'static str,
+);
+use Direction::{Both, In, Out};
+#[rustfmt::skip]
+const SYSTEM: &[Template] = &[
+    ("Cryptographic service", true, Out, 0, "", "", r"CryptSvc"),
+    ("DHCP", true, Both, 17, "67-68;546-547", "67-68;546-547", r"%systemroot%\system32\svchost.exe"),
+    ("DNS", true, Out, 17, "53", "", r"%systemroot%\system32\svchost.exe"),
+    ("DNS over TLS (DoT)", false, Out, 6, "853", "", r""),
+    ("FTP", false, Out, 6, "20-21", "", r""),
+    ("HTTP / HTTPS", false, Out, 6, "80;443", "", r""),
+    ("ICMPv4", false, Both, 1, "", "", r""),
+    ("ICMPv6", false, Both, 58, "", "", r""),
+    ("IGMP", true, Both, 2, "224.0.0.0/4", "", r"%systemroot%\system32\svchost.exe|System"),
+    ("IKEv2/IPSEC/L2TP", true, Out, 17, "500;1701;4500", "", r"%systemroot%\system32\svchost.exe"),
+    ("IMAP", false, Out, 6, "143;993", "", r""),
+    ("KMS service", false, Out, 6, "1688", "", r"%systemroot%\system32\SppExtComObj.exe"),
+    ("LLMNR", false, Out, 17, "224.0.0.252:5355;[ff02::1:3]:5355", "", r"%systemroot%\system32\svchost.exe"),
+    ("mDNS", true, Out, 17, "224.0.0.251:5353;[ff02::fb]:5353", "", r"%systemroot%\system32\svchost.exe"),
+    ("Microsoft account", true, Out, 0, "", "", r"wlidsvc"),
+    ("NetBIOS [inbound]", false, In, 0, "", "137-139", r"%systemroot%\system32\svchost.exe"),
+    ("NetBIOS [outbound]", false, Out, 0, "137-139", "", r"%systemroot%\system32\svchost.exe"),
+    ("NCSI", true, Out, 0, "", "", r"NlaSvc"),
+    ("NTP", true, Out, 17, "123", "", r"%systemroot%\system32\svchost.exe"),
+    ("OpenVPN", false, Out, 17, "1194", "", r""),
+    ("POP3", false, Out, 6, "110;995", "", r""),
+    ("Printer Service", true, Out, 6, "515;631", "", r"Spooler"),
+    ("QUIC / HTTP3", false, Out, 17, "443", "", r""),
+    ("RDP [inbound]", true, In, 0, "", "3389", r"%systemroot%\system32\svchost.exe"),
+    ("RDP [outbound]", true, Out, 0, "3389", "", r"%systemroot%\system32\svchost.exe"),
+    ("Security policy", true, Out, 0, "", "", r"%systemroot%\system32\lsass.exe"),
+    ("SMB [inbound]", true, In, 6, "", "445", r"%systemroot%\system32\svchost.exe"),
+    ("SMB [outbound]", true, Out, 6, "445", "", r"%systemroot%\system32\svchost.exe"),
+    ("SMTP", false, Out, 6, "25;465;587;2525", "", r""),
+    ("SNMP", false, Both, 17, "161-162", "", r"%systemroot%\system32\svchost.exe"),
+    ("SSDP [inbound]", false, In, 17, "", "1900", r"%systemroot%\system32\svchost.exe"),
+    ("SSDP [outbound]", false, Out, 17, "1900", "", r"%systemroot%\system32\svchost.exe"),
+    ("SSH", false, Out, 6, "22", "", r""),
+    ("STUN / WebRTC", false, Out, 17, "3478;19302", "", r""),
+    ("UPnP", true, Out, 0, "2869;5000", "", r"%systemroot%\system32\svchost.exe"),
+    ("Windows Update service", false, Out, 0, "", "", r"wuauserv"),
+    ("Windows Update Delivery service", false, Out, 0, "", "", r"DoSvc|UsoSvc"),
+    ("WireGuard", false, Out, 17, "51820", "", r""),
+    ("WS-Discovery", true, Out, 17, "3702", "", r"%systemroot%\system32\svchost.exe"),
+    ("WS-Discovery [events]", true, Out, 6, "5357-5358", "", r"%systemroot%\system32\svchost.exe"),
+];
+
+// Legacy simplewall rules_config templates that may exist in imported profiles.
+#[rustfmt::skip]
+const LEGACY_SYSTEM_PRESETS: &[Template] = &[
+    ("IMAP/POP3/SMTP", false, Out, 6, "25;110;143;465;587;993;995;2525", "", r""),
+];
+
+// Optional simplewall user templates that remain in the user rules section.
+#[rustfmt::skip]
+const USER_PRESETS: &[Template] = &[
+    ("DNS protocol", false, Out, 17, "53", "", r""),
+    ("HTTP", false, Out, 6, "80;443;8000;8008;8080;8443-8444", "", r""),
+    ("QUIC", false, Out, 17, "443", "", r""),
+    ("Telnet", false, Out, 6, "23", "", r""),
+];
+
+fn from_template(
+    &(name, _, direction, proto, remote, local, apps): &Template,
+    is_system: bool,
 ) -> Rule {
+    let root = std::env::var("SystemRoot").unwrap_or_else(|_| r"C:\Windows".to_owned());
+    let endpoints = |raw: &str| {
+        raw.split_terminator(';')
+            .map(|s| s.parse::<Endpoint>().expect("invalid built-in endpoint"))
+            .collect::<Vec<_>>()
+    };
     Rule {
         name: name.into(),
-        apps: Vec::new(),
         direction,
-        protocol,
-        family,
-        remote: remote
-            .iter()
-            .map(|s| {
-                if *s == "*" {
-                    Endpoint::default()
-                } else {
-                    s.parse().unwrap()
-                }
-            })
+        protocol: (proto != 0).then_some(proto),
+        family: match proto {
+            1 | 2 => Family::V4,
+            58 => Family::V6,
+            _ => Family::Any,
+        },
+        remote: if remote.is_empty() {
+            vec![Endpoint::default()]
+        } else {
+            endpoints(remote)
+        },
+        local: endpoints(local),
+        apps: apps
+            .split_terminator('|')
+            .map(|a| a.replace("%systemroot%", &root))
             .collect(),
-        local: Vec::new(),
         action: Action::Allow,
-        comment: comment.into(),
-        expires_at: None,
-        until_pid: None,
-        service: None,
-        package: None,
-        zone,
-        interface_luid: None,
-        is_system: true,
+        is_system,
+        ..Rule::default_empty()
     }
 }
-
-/// Standard Windows system rules inspired by simplewall's "System rules" tab.
 pub fn system_rules() -> Vec<(Rule, bool)> {
-    vec![
-        (
-            sys_rule(
-                "DHCP",
-                Some(17),
-                Direction::Out,
-                Family::Any,
-                &["67", "68", "547"],
-                None,
-                "Получение IP-адреса от маршрутизатора",
-            ),
-            true,
-        ),
-        (
-            sys_rule(
-                "DNS",
-                Some(17),
-                Direction::Out,
-                Family::Any,
-                &["53"],
-                None,
-                "Разрешение доменных имён (UDP 53)",
-            ),
-            true,
-        ),
-        (
-            sys_rule(
-                "NTP (синхронизация времени)",
-                Some(17),
-                Direction::Out,
-                Family::Any,
-                &["123"],
-                None,
-                "Служба времени Windows (W32Time)",
-            ),
-            true,
-        ),
-        (
-            sys_rule(
-                "Loopback (localhost)",
-                None,
-                Direction::Both,
-                Family::Any,
-                &["*"],
-                Some(NetworkZone::Loopback),
-                "Локальные межпроцессные соединения 127.0.0.0/8 и ::1",
-            ),
-            true,
-        ),
-        (
-            sys_rule(
-                "ICMP (ping / диагностика)",
-                Some(1),
-                Direction::Out,
-                Family::V4,
-                &["*"],
-                None,
-                "Исходящие ICMPv4-пакеты диагностики",
-            ),
-            false,
-        ),
-        (
-            sys_rule(
-                "mDNS (локальное обнаружение)",
-                Some(17),
-                Direction::Both,
-                Family::Any,
-                &["5353"],
-                Some(NetworkZone::Lan),
-                "Обнаружение принтеров и устройств в локальной сети",
-            ),
-            false,
-        ),
-        (
-            sys_rule(
-                "SSDP / UPnP",
-                Some(17),
-                Direction::Out,
-                Family::Any,
-                &["1900"],
-                Some(NetworkZone::Lan),
-                "Обнаружение UPnP-устройств в LAN",
-            ),
-            false,
-        ),
-        (
-            sys_rule(
-                "Mesh-VPN (CGNAT 100.64.0.0/10)",
-                None,
-                Direction::Both,
-                Family::V4,
-                &["100.64.0.0/10"],
-                Some(NetworkZone::Cgnat),
-                "Трафик Tailscale / NetBird / WireGuard CGNAT",
-            ),
-            false,
-        ),
-    ]
+    SYSTEM
+        .iter()
+        .map(|t| (from_template(t, true), t.1))
+        .collect()
 }
-
-/// Resolves a named simplewall `<rules_config>` system rule into a concrete `Rule`.
 pub fn system_rule_by_name(name: &str) -> Option<Rule> {
-    let key = name.trim().to_ascii_lowercase();
-    let rule = match key.as_str() {
-        "http" | "ssh" | "ftp" | "telnet" => {
-            let (title, ports): (_, &[&str]) = match key.as_str() {
-                "http" => ("HTTP", &["80", "443", "8000", "8008", "8080", "8443-8444"]),
-                "ssh" => ("SSH", &["22"]),
-                "ftp" => ("FTP", &["20-21"]),
-                _ => ("Telnet", &["23"]),
-            };
-            sys_rule(
-                title,
-                Some(6),
-                Direction::Out,
-                Family::Any,
-                ports,
-                None,
-                "simplewall",
-            )
-        }
-        "imap/pop3/smtp" => sys_rule(
-            "IMAP/POP3/SMTP",
-            Some(6),
-            Direction::Out,
-            Family::Any,
-            &["25", "110", "143", "465", "587", "993", "995"],
-            None,
-            "Почтовые протоколы IMAP, POP3 и SMTP",
-        ),
-        "icmpv4" => sys_rule(
-            "ICMPv4",
-            Some(1),
-            Direction::Both,
-            Family::V4,
-            &["*"],
-            None,
-            "Пакеты ICMPv4 (ping / диагностика сети)",
-        ),
-        "smb [inbound]" => {
-            let mut smb = sys_rule(
-                "SMB [inbound]",
-                Some(6),
-                Direction::In,
-                Family::Any,
-                &["*"],
-                Some(NetworkZone::Lan),
-                "Входящие подключения SMB (общие папки)",
-            );
-            smb.local.push("445".parse().unwrap());
-            smb
-        }
-        "smb [outbound]" => sys_rule(
-            "SMB [outbound]",
-            Some(6),
-            Direction::Out,
-            Family::Any,
-            &["445"],
-            Some(NetworkZone::Lan),
-            "Исходящие подключения SMB (общие папки)",
-        ),
-        "ikev2/ipsec/l2tp" => sys_rule(
-            "IKEv2/IPSEC/L2TP",
-            Some(17),
-            Direction::Out,
-            Family::Any,
-            &["500", "1701", "4500"],
-            None,
-            "VPN-туннели IKEv2 / IPsec / L2TP",
-        ),
-        "microsoft account" => {
-            let mut r = sys_rule(
-                "Microsoft account",
-                Some(6),
-                Direction::Out,
-                Family::Any,
-                &["443"],
-                None,
-                "Служба учётной записи Microsoft (wlidsvc)",
-            );
-            r.apps = vec!["wlidsvc".into()];
-            r.service = Some("wlidsvc".into());
-            r
-        }
-        "printer service" => {
-            let mut printer = sys_rule(
-                "Printer Service",
-                Some(6),
-                Direction::Out,
-                Family::Any,
-                &["515", "631"],
-                Some(NetworkZone::Lan),
-                "Сетевая печать (Spooler / IPP)",
-            );
-            printer.apps.push("Spooler".into());
-            printer
-        }
-        "rdp [outbound]" => sys_rule(
-            "RDP [outbound]",
-            Some(6),
-            Direction::Out,
-            Family::Any,
-            &["3389"],
-            None,
-            "Исходящий удалённый рабочий стол (RDP)",
-        ),
-        "rdp [inbound]" => sys_rule(
-            "RDP [inbound]",
-            Some(6),
-            Direction::In,
-            Family::Any,
-            &["3389"],
-            None,
-            "Входящий удалённый рабочий стол (RDP)",
-        ),
-        "ssdp [inbound]" => sys_rule(
-            "SSDP [inbound]",
-            Some(17),
-            Direction::In,
-            Family::Any,
-            &["1900"],
-            Some(NetworkZone::Lan),
-            "Входящий SSDP / UPnP",
-        ),
-        "ssdp [outbound]" => sys_rule(
-            "SSDP [outbound]",
-            Some(17),
-            Direction::Out,
-            Family::Any,
-            &["1900"],
-            Some(NetworkZone::Lan),
-            "Исходящий SSDP / UPnP",
-        ),
-        "netbios [inbound]" => sys_rule(
-            "NetBIOS [inbound]",
-            Some(17),
-            Direction::In,
-            Family::V4,
-            &["137", "138"],
-            Some(NetworkZone::Lan),
-            "Входящий NetBIOS",
-        ),
-        "netbios [outbound]" => sys_rule(
-            "NetBIOS [outbound]",
-            Some(17),
-            Direction::Out,
-            Family::V4,
-            &["137", "138"],
-            Some(NetworkZone::Lan),
-            "Исходящий NetBIOS",
-        ),
-        "llmnr" => sys_rule(
-            "LLMNR",
-            Some(17),
-            Direction::Both,
-            Family::Any,
-            &["5355"],
-            Some(NetworkZone::Lan),
-            "Локальное разрешение имён LLMNR",
-        ),
-        "kms service" => sys_rule(
-            "KMS service",
-            Some(6),
-            Direction::Out,
-            Family::Any,
-            &["1688"],
-            None,
-            "Служба активации KMS",
-        ),
-        _ => {
-            return system_rules()
-                .into_iter()
-                .map(|(r, _)| r)
-                .find(|r| r.name.eq_ignore_ascii_case(name));
-        }
-    };
-    Some(rule)
+    let matches = |t: &&Template| t.0.eq_ignore_ascii_case(name.trim());
+    SYSTEM
+        .iter()
+        .chain(LEGACY_SYSTEM_PRESETS.iter())
+        .find(matches)
+        .map(|t| from_template(t, true))
+        .or_else(|| {
+            USER_PRESETS
+                .iter()
+                .find(matches)
+                .map(|t| from_template(t, false))
+        })
 }
 
 /// Quick one-click rule presets for a specific application.
@@ -420,6 +228,7 @@ impl AppPreset {
 pub enum BlocklistMode {
     #[default]
     Disabled,
+    Mixed,
     Allow,
     Block,
 }
@@ -428,13 +237,14 @@ impl BlocklistMode {
     pub fn label(self) -> &'static str {
         match self {
             Self::Disabled => "Откл",
+            Self::Mixed => "Смешанный",
             Self::Allow => "Разрешить",
             Self::Block => "Блокировать",
         }
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum BlocklistCategory {
     Spyware,
     WindowsUpdate,
@@ -442,6 +252,7 @@ pub enum BlocklistCategory {
 }
 
 impl BlocklistCategory {
+    pub const ALL: [Self; 3] = [Self::Spyware, Self::WindowsUpdate, Self::Extra];
     pub fn prefix(self) -> &'static str {
         match self {
             Self::Spyware => "[Блоклист: Телеметрия]",
@@ -489,7 +300,40 @@ pub fn blocklist_rules(category: BlocklistCategory, action: Action) -> Vec<Rule>
             action,
             comment: (*comment).into(),
             is_system: true,
+            blocklist: Some(category),
             ..Rule::default_empty()
         })
         .collect()
+}
+
+impl Rule {
+    // Older imports marked the optional simplewall user templates as system rules.
+    pub fn is_user_preset(&self) -> bool {
+        USER_PRESETS
+            .iter()
+            .any(|t| t.0.eq_ignore_ascii_case(&self.name))
+    }
+    pub fn blocklist_category(&self) -> Option<BlocklistCategory> {
+        if !self.is_system {
+            return None;
+        }
+        if let Some(category) = self.blocklist {
+            return Some(category);
+        }
+        // Before 1.0.4 there was no category field. Recognize only unmodified
+        // generated entries; a similarly named user rule must never be removed.
+        if !self.name.starts_with("[Блоклист:") {
+            return None;
+        }
+        use BlocklistCategory::*;
+        [Spyware, WindowsUpdate, Extra].into_iter().find(|cat| {
+            self.name.starts_with(cat.prefix())
+                && blocklist_rules(*cat, self.action)
+                    .into_iter()
+                    .any(|mut old| {
+                        old.blocklist = None;
+                        old == *self
+                    })
+        })
+    }
 }

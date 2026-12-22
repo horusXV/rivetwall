@@ -5,6 +5,9 @@ use rivet_policy::{Family, NetworkZone, Rule};
 use theme::{Palette, btn_danger, btn_ghost, btn_primary, btn_soft, icon, seg_item};
 
 pub(super) struct Editor {
+    desktop: gpui::WeakEntity<Desktop>,
+    alert: Option<rivet_events::AggregatedEvent>,
+    window: gpui::AnyWindowHandle,
     index: Option<usize>,
     draft: Rule,
     scope_app: Option<String>,
@@ -122,6 +125,8 @@ impl Desktop {
         let rule = preset.build(&path);
         match self.model.put_rule(None, rule) {
             Ok(i) => {
+                self.rule_section = RuleSection::of(&self.model.doc.rules[i]);
+                self.rule_filter = RuleFilter::All;
                 self.selected_rule = Some(i + self.model.doc.apps.len());
                 self.switch(Tab::Rules);
                 self.notice = "Пресет правила добавлен".into();
@@ -137,62 +142,75 @@ impl Desktop {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let addr = draft
-            .remote
-            .iter()
-            .map(|e| e.input())
-            .collect::<Vec<_>>()
-            .join(";");
-        let local_addr = draft
-            .local
-            .iter()
-            .map(|e| e.input())
-            .collect::<Vec<_>>()
-            .join(";");
-        let scope_app = draft
-            .apps
-            .first()
-            .cloned()
-            .or_else(|| self.model.doc.apps.get(self.current).cloned());
-        let timer_mins = draft
-            .expires_at
-            .and_then(|exp| exp.checked_sub(now_unix()))
-            .map(|secs| (secs / 60).max(1));
-        let apps_str = draft.apps.join("|");
-        self.editor = Some(Editor {
-            index,
-            scope_app,
-            apps_input: cx.new(|cx| {
-                InputState::new(window, cx)
-                    .placeholder("Путь к .exe, маска C:\\...\\*.exe, System или несколько через | (пусто — все)")
-                    .default_value(apps_str)
-            }),
-            name: cx.new(|cx| InputState::new(window, cx).default_value(draft.name.clone())),
-            remote: cx.new(|cx| InputState::new(window, cx).default_value(addr)),
-            local: cx.new(|cx| {
-                InputState::new(window, cx)
-                    .placeholder("Необязательно, например 10808;10809 или 127.0.0.1:8080")
-                    .default_value(local_addr)
-            }),
-            comment: cx.new(|cx| {
-                InputState::new(window, cx)
-                    .placeholder("Необязательная заметка")
-                    .default_value(draft.comment.clone())
-            }),
-            timer_mins,
-            timer_changed:false,
-            app_picker_open: false,
-            draft,
-            deleting: false,
-            error: String::new(),
-        });
+        let desktop = cx.weak_entity();
+        let fallback = self.model.doc.apps.get(self.current).cloned();
+        self.editor =
+            Some(cx.new(|cx| Editor::new(desktop, None, index, draft, fallback, window, cx)));
         cx.notify()
     }
 
-    fn apply_edit(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Result<(), String> {
-        let Some(form) = self.editor.as_ref() else {
-            return Ok(());
+    pub(super) fn open_alert_editor(
+        &mut self,
+        event: rivet_events::AggregatedEvent,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(draft) = log_view::alert_rule(&event) else {
+            return;
         };
+        self.alert_editors.retain(|e| e.upgrade().is_some());
+        for editor in self.alert_editors.iter().filter_map(|e| e.upgrade()) {
+            let form = editor.read(cx);
+            if form
+                .alert
+                .as_ref()
+                .is_some_and(|old| same_endpoint(old, &event))
+            {
+                let handle = form.window;
+                if handle.update(cx, |_, w, _| w.activate_window()).is_ok() {
+                    return;
+                }
+            }
+        }
+        let desktop = cx.entity();
+        let bounds = Bounds::centered(None, size(px(680.), px(640.)), cx);
+        let task = cx.open_window(
+            WindowOptions {
+                window_bounds: Some(WindowBounds::Windowed(bounds)),
+                window_min_size: Some(size(px(650.), px(440.))),
+                titlebar: Some(gpui::TitlebarOptions {
+                    appears_transparent: true,
+                    ..Default::default()
+                }),
+                ..Default::default()
+            },
+            move |window, cx| {
+                window.set_window_title("Новое правило — Rivetwall");
+                let form = cx.new(|cx| {
+                    cx.observe_release_in(&desktop, window, |_, _, w, _| w.remove_window())
+                        .detach();
+                    Editor::new(
+                        desktop.downgrade(),
+                        Some(event),
+                        None,
+                        draft,
+                        None,
+                        window,
+                        cx,
+                    )
+                });
+                desktop.update(cx, |d, _| d.alert_editors.push(form.downgrade()));
+                cx.new(|cx| Root::new(form, window, cx))
+            },
+        );
+        task.detach_and_log_err(cx);
+    }
+
+    fn apply_edit(
+        &mut self,
+        form: &Editor,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Result<(), String> {
         if form.deleting {
             self.model
                 .remove_rule(form.index.ok_or("Выберите правило")?)?;
@@ -224,10 +242,33 @@ impl Desktop {
             if form.timer_changed {
                 r.expires_at = form.timer_mins.map(|m| now_unix().saturating_add(m * 60));
             }
-            let (first_app, i) = self.model.put_rule_auto_apps(form.index, r)?;
+            // A failed disk write or WFP transaction can leave the rule in memory.
+            // Reuse that entry if the user retries the same alert.
+            let index = if form.alert.is_some() {
+                self.model
+                    .doc
+                    .rules
+                    .iter()
+                    .position(|existing| existing == &r)
+            } else {
+                form.index
+            };
+            let (first_app, i) = self.model.put_rule_auto_apps(index, r)?;
+            if form.alert.is_some() && index.is_some() {
+                self.model.doc.flags[self.model.doc.apps.len() + i] = true;
+                self.model.rebuild();
+            }
+            if let Some(ev) = &form.alert {
+                self.save()?;
+                self.alerts.retain(|other| !same_endpoint(other, ev));
+                self.sync_notify_window(cx);
+                return Ok(());
+            }
             if let Some(app) = first_app {
                 self.current = app;
             }
+            self.rule_section = RuleSection::of(&self.model.doc.rules[i]);
+            self.rule_filter = RuleFilter::All;
             self.selected_rule = Some(i + self.model.doc.apps.len());
             self.notice = "Правило применено".into();
         }
@@ -237,21 +278,32 @@ impl Desktop {
         Ok(())
     }
 
-    pub(super) fn cancel_edit(&mut self) {
-        if let Some(editor) = &mut self.editor
-            && editor.deleting
+    pub(super) fn cancel_edit(&mut self, cx: &mut Context<Self>) {
+        if let Some(editor) = &self.editor
+            && editor.update(cx, |ed, cx| ed.dismiss_layer(cx))
         {
-            editor.deleting = false
-        } else {
-            self.editor = None
+            return;
         }
+        self.editor = None;
     }
 
     pub(super) fn confirm_delete(&mut self, i: usize, w: &mut Window, cx: &mut Context<Self>) {
+        if let Some(id) = i.checked_sub(self.model.doc.apps.len())
+            && self
+                .model
+                .doc
+                .rules
+                .get(id)
+                .is_some_and(|r| r.is_system && r.blocklist.is_none())
+        {
+            self.notice = "Системные правила нельзя удалять".into();
+            cx.notify();
+            return;
+        }
         self.selected_rule = Some(i);
         self.edit(true, w, cx);
         if let Some(editor) = &mut self.editor {
-            editor.deleting = true
+            editor.update(cx, |ed, _| ed.deleting = true);
         }
     }
 
@@ -259,14 +311,115 @@ impl Desktop {
         self.selected_rule = Some(i);
         self.edit(true, w, cx);
         if let Some(editor) = &mut self.editor {
-            editor.index = None;
-            let name = format!("{} · копия", editor.draft.name);
-            editor
-                .name
-                .update(cx, |field, cx| field.set_value(name, w, cx));
+            editor.update(cx, |editor, cx| {
+                editor.index = None;
+                editor.draft.is_system = false;
+                editor.draft.blocklist = None;
+                let name = format!("{} · копия", editor.draft.name);
+                editor
+                    .name
+                    .update(cx, |field, cx| field.set_value(name, w, cx));
+            });
+        }
+    }
+}
+pub(super) fn same_endpoint(
+    a: &rivet_events::AggregatedEvent,
+    b: &rivet_events::AggregatedEvent,
+) -> bool {
+    a.protocol == b.protocol
+        && a.remote == b.remote
+        && a.direction == b.direction
+        && a.app
+            .as_deref()
+            .zip(b.app.as_deref())
+            .is_some_and(|(a, b)| rivet_policy::same_app(a, b))
+}
+impl Editor {
+    fn new(
+        desktop: gpui::WeakEntity<Desktop>,
+        alert: Option<rivet_events::AggregatedEvent>,
+        index: Option<usize>,
+        draft: Rule,
+        fallback: Option<String>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let addr = draft
+            .remote
+            .iter()
+            .map(|e| e.input())
+            .collect::<Vec<_>>()
+            .join(";");
+        let local_addr = draft
+            .local
+            .iter()
+            .map(|e| e.input())
+            .collect::<Vec<_>>()
+            .join(";");
+        let scope_app = draft.apps.first().cloned().or(fallback);
+        let timer_mins = draft
+            .expires_at
+            .and_then(|exp| exp.checked_sub(now_unix()))
+            .map(|secs| (secs / 60).max(1));
+        let apps_str = draft.apps.join("|");
+        cx.observe_window_activation(window, |form, window, cx| {
+            if !window.is_window_active() && form.app_picker_open {
+                form.app_picker_open = false;
+                cx.notify();
+            }
+        })
+        .detach();
+        Editor {desktop,alert,window:window.window_handle(),
+            index,
+            scope_app,
+            apps_input: cx.new(|cx| {
+                InputState::new(window, cx)
+                    .placeholder("Путь к .exe, маска C:\\...\\*.exe, System или несколько через | (пусто — все)")
+                    .default_value(apps_str)
+            }),
+            name: cx.new(|cx| InputState::new(window, cx).default_value(draft.name.clone())),
+            remote: cx.new(|cx| InputState::new(window, cx).default_value(addr)),
+            local: cx.new(|cx| {
+                InputState::new(window, cx)
+                    .placeholder("Необязательно, например 10808;10809 или 127.0.0.1:8080")
+                    .default_value(local_addr)
+            }),
+            comment: cx.new(|cx| {
+                InputState::new(window, cx)
+                    .placeholder("Необязательная заметка")
+                    .default_value(draft.comment.clone())
+            }),
+            timer_mins,
+            timer_changed:false,
+            app_picker_open: false,
+            draft,
+            deleting: false,
+            error: String::new(),
         }
     }
 
+    fn dismiss_layer(&mut self, cx: &mut Context<Self>) -> bool {
+        if self.app_picker_open {
+            self.app_picker_open = false;
+        } else if self.deleting {
+            self.deleting = false;
+        } else {
+            return false;
+        }
+        cx.notify();
+        true
+    }
+    fn close(&self, w: &mut Window, cx: &mut Context<Self>) {
+        if self.alert.is_some() {
+            w.remove_window();
+        } else {
+            let _ = self.desktop.update(cx, |d, cx| {
+                d.editor = None;
+                cx.notify()
+            });
+        }
+    }
     fn browse_editor_app(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let response = cx.prompt_for_paths(gpui::PathPromptOptions {
             files: true,
@@ -279,31 +432,34 @@ impl Desktop {
                 && !paths.is_empty()
             {
                 let path = paths.remove(0).to_string_lossy().into_owned();
-                let _ = this.update_in(cx, |d, w, cx| {
-                    if let Some(ed) = &mut d.editor {
-                        ed.scope_app = Some(path.clone());
-                        ed.draft.apps = vec![path.clone()];
-                        ed.apps_input
-                            .update(cx, |inp, cx| inp.set_value(path.clone(), w, cx));
-                        if ed.index.is_none() {
-                            let cur_name = ed.name.read(cx).value();
-                            if cur_name.trim().is_empty() || cur_name.ends_with(" · HTTPS") {
-                                let next_name = format!("{} · HTTPS", basename(&path));
-                                ed.name
-                                    .update(cx, |inp, cx| inp.set_value(next_name, w, cx));
-                            }
+                let _ = this.update_in(cx, |ed, w, cx| {
+                    ed.scope_app = Some(path.clone());
+                    ed.draft.apps = vec![path.clone()];
+                    ed.apps_input
+                        .update(cx, |inp, cx| inp.set_value(path.clone(), w, cx));
+                    if ed.index.is_none() {
+                        let cur_name = ed.name.read(cx).value();
+                        if cur_name.trim().is_empty() || cur_name.ends_with(" · HTTPS") {
+                            let next_name = format!("{} · HTTPS", basename(&path));
+                            ed.name
+                                .update(cx, |inp, cx| inp.set_value(next_name, w, cx));
                         }
-                        cx.notify();
                     }
+                    cx.notify();
                 });
             }
         })
         .detach();
     }
-
-    pub(super) fn editor_view(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let p = self.palette();
-        let f = self.editor.as_ref().unwrap();
+}
+impl Render for Editor {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let Some(owner) = self.desktop.upgrade() else {
+            return div();
+        };
+        let desktop = owner.read(cx);
+        let p = desktop.palette();
+        let f = &*self;
         let r = &f.draft;
         let title = if f.deleting {
             "Удаление правила"
@@ -314,6 +470,9 @@ impl Desktop {
         };
 
         let header = div()
+            .when(self.alert.is_some(), |v| {
+                v.window_control_area(gpui::WindowControlArea::Drag)
+            })
             .flex()
             .items_center()
             .gap_2p5()
@@ -343,15 +502,18 @@ impl Desktop {
                 btn_ghost("close-editor", "", Some(I::X), p)
                     .size(px(28.))
                     .px_0()
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.editor = None;
+                    .on_click(cx.listener(|this, _, w, cx| {
+                        this.close(w, cx);
                         cx.notify()
                     })),
             );
 
         let mut body = div()
             .id("edit-form")
-            .max_h(px(560.))
+            .max_h((window.viewport_size().height - px(120.)).min(px(560.)))
+            .when(self.alert.is_some(), |body| {
+                body.flex_1().min_h_0().max_h_full()
+            })
             .overflow_y_scroll()
             .px_5()
             .py_4()
@@ -371,7 +533,7 @@ impl Desktop {
                     .border_color(rgb(p.red_border))
                     .text_color(rgb(p.text))
                     .child(format!(
-                        "Удалить правило «{}» из профиля? Изменение можно отменить до сохранения.",
+                        "Удалить правило «{}» из профиля? После подтверждения профиль сохранится автоматически.",
                         r.name
                     )),
             );
@@ -410,10 +572,10 @@ impl Desktop {
                 many => format!("Выбрано приложений: {}", many.len()),
             };
             let trigger_icon = if let Some(ref path) = single_app {
-                self.system.app_icon_sized(
+                desktop.system.app_icon_sized(
                     path,
-                    self.missing.contains(path),
-                    self.settings.show_app_icons,
+                    desktop.missing.contains(path),
+                    desktop.settings.show_app_icons,
                     p.accent,
                     p.red,
                     16.,
@@ -422,8 +584,11 @@ impl Desktop {
                 icon(I::Globe, p.accent).into_any_element()
             };
 
-            let picker_panel = f.app_picker_open.then(|| {
-                let mut apps: Vec<String> = self.model.doc.apps.clone();
+            // Capture the state before outside mouse-down dismisses the list.
+            // Otherwise a second press on the trigger would immediately reopen it.
+            let picker_open = f.app_picker_open;
+            let picker_panel = picker_open.then(|| {
+                let mut apps: Vec<String> = desktop.model.doc.apps.clone();
                 apps.sort_by_key(|a| basename(a).to_lowercase());
                 let cur_lower: Vec<String> = cur_parts.iter().map(|s| s.to_lowercase()).collect();
 
@@ -455,13 +620,11 @@ impl Desktop {
                                     .child("Все приложения (глобальное правило)"),
                             )
                             .when(is_global, |d| d.child(icon(I::Check, p.accent)))
-                            .on_click(cx.listener(|this, _, w, cx| {
-                                if let Some(ed) = &mut this.editor {
-                                    ed.draft.apps.clear();
-                                    ed.app_picker_open = false;
-                                    ed.apps_input.update(cx, |inp, cx| inp.set_value("", w, cx));
-                                    cx.notify();
-                                }
+                            .on_click(cx.listener(|ed, _, w, cx| {
+                                ed.draft.apps.clear();
+                                ed.app_picker_open = false;
+                                ed.apps_input.update(cx, |inp, cx| inp.set_value("", w, cx));
+                                cx.notify();
                             })),
                     );
 
@@ -486,10 +649,10 @@ impl Desktop {
                             .border_color(rgb(p.border_subtle))
                             .bg(rgb(if picked { p.accent_soft } else { p.surface }))
                             .hover(move |s| s.bg(rgb(if picked { p.accent_soft } else { p.hover })))
-                            .child(self.system.app_icon_sized(
+                            .child(desktop.system.app_icon_sized(
                                 &path,
-                                self.missing.contains(&path),
-                                self.settings.show_app_icons,
+                                desktop.missing.contains(&path),
+                                desktop.settings.show_app_icons,
                                 p.text_muted,
                                 p.red,
                                 16.,
@@ -513,33 +676,37 @@ impl Desktop {
                                     .child(dir_hint),
                             )
                             .when(picked, |d| d.child(icon(I::Check, p.accent)))
-                            .on_click(cx.listener(move |this, _, w, cx| {
-                                if let Some(ed) = &mut this.editor {
-                                    ed.scope_app = Some(chosen.clone());
-                                    ed.draft.apps = vec![chosen.clone()];
-                                    ed.app_picker_open = false;
-                                    ed.apps_input
-                                        .update(cx, |inp, cx| inp.set_value(chosen.clone(), w, cx));
-                                    if ed.index.is_none() {
-                                        let cur_name = ed.name.read(cx).value();
-                                        if cur_name.trim().is_empty()
-                                            || cur_name.ends_with(" · HTTPS")
-                                        {
-                                            let next_name =
-                                                format!("{} · HTTPS", basename(&chosen));
-                                            ed.name.update(cx, |inp, cx| {
-                                                inp.set_value(next_name, w, cx)
-                                            });
-                                        }
+                            .on_click(cx.listener(move |ed, _, w, cx| {
+                                ed.scope_app = Some(chosen.clone());
+                                ed.draft.apps = vec![chosen.clone()];
+                                ed.app_picker_open = false;
+                                ed.apps_input
+                                    .update(cx, |inp, cx| inp.set_value(chosen.clone(), w, cx));
+                                if ed.index.is_none() {
+                                    let cur_name = ed.name.read(cx).value();
+                                    if cur_name.trim().is_empty() || cur_name.ends_with(" · HTTPS")
+                                    {
+                                        let next_name = format!("{} · HTTPS", basename(&chosen));
+                                        ed.name
+                                            .update(cx, |inp, cx| inp.set_value(next_name, w, cx));
                                     }
-                                    cx.notify();
                                 }
+                                cx.notify();
                             })),
                     );
                 }
 
                 div()
-                    .mt_1()
+                    .absolute()
+                    .left_0()
+                    .right_0()
+                    .top(px(53.))
+                    .occlude()
+                    .on_mouse_down_out(cx.listener(|ed, _, _, cx| {
+                        ed.app_picker_open = false;
+                        cx.notify();
+                    }))
+                    .on_scroll(|_, _, cx| cx.stop_propagation())
                     .rounded_lg()
                     .border_1()
                     .border_color(rgb(p.border_strong))
@@ -549,23 +716,45 @@ impl Desktop {
                     .child(list)
             });
 
-            let action_seg = seg_box(p)
-                .child(
-                    seg_item("act-deny", "Блокировать", r.action == Action::Block, p).on_click(
-                        cx.listener(|this, _, _, cx| {
-                            this.editor.as_mut().unwrap().draft.action = Action::Block;
-                            cx.notify()
-                        }),
-                    ),
-                )
-                .child(
-                    seg_item("act-allow", "Разрешить", r.action == Action::Allow, p).on_click(
-                        cx.listener(|this, _, _, cx| {
-                            this.editor.as_mut().unwrap().draft.action = Action::Allow;
-                            cx.notify()
-                        }),
-                    ),
+            let mut action_seg = seg_box(p);
+            for (id, label, value, fg, soft, border) in [
+                (
+                    "act-deny",
+                    "Блокировать",
+                    Action::Block,
+                    p.red,
+                    p.red_soft,
+                    p.red_border,
+                ),
+                (
+                    "act-allow",
+                    "Разрешить",
+                    Action::Allow,
+                    p.green,
+                    p.green_soft,
+                    p.green_border,
+                ),
+            ] {
+                let selected = r.action == value;
+                action_seg = action_seg.child(
+                    seg_item(
+                        id,
+                        label,
+                        selected,
+                        Palette {
+                            text: fg,
+                            text_secondary: fg,
+                            surface: soft,
+                            border,
+                            ..p
+                        },
+                    )
+                    .on_click(cx.listener(move |form, _, _, cx| {
+                        form.draft.action = value;
+                        cx.notify()
+                    })),
                 );
+            }
 
             let target_card = div()
                 .flex_shrink_0()
@@ -579,6 +768,7 @@ impl Desktop {
                 .gap_2p5()
                 .child(
                     labeled("Приложение", p)
+                        .relative()
                         .child(
                             div()
                                 .flex()
@@ -625,12 +815,13 @@ impl Desktop {
                                                     "▾"
                                                 }),
                                         )
-                                        .on_click(cx.listener(|this, _, _, cx| {
-                                            if let Some(ed) = &mut this.editor {
-                                                ed.app_picker_open = !ed.app_picker_open;
+                                        .on_mouse_down(
+                                            gpui::MouseButton::Left,
+                                            cx.listener(move |ed, _, _, cx| {
+                                                ed.app_picker_open = !picker_open;
                                                 cx.notify();
-                                            }
-                                        })),
+                                            }),
+                                        ),
                                 )
                                 .child(
                                     btn_soft(
@@ -642,16 +833,13 @@ impl Desktop {
                                     .h(px(30.))
                                     .on_click(cx.listener(
                                         |this, _, w, cx| {
-                                            if let Some(ed) = &mut this.editor {
-                                                ed.app_picker_open = false;
-                                            }
+                                            this.app_picker_open = false;
                                             this.browse_editor_app(w, cx);
                                         },
                                     )),
                                 )
                                 .child(btn_ghost("scope-all", "Все", None, p).h(px(30.)).on_click(
-                                    cx.listener(|this, _, window, cx| {
-                                        let ed = this.editor.as_mut().unwrap();
+                                    cx.listener(|ed, _, window, cx| {
                                         ed.draft.apps.clear();
                                         ed.app_picker_open = false;
                                         ed.apps_input
@@ -660,7 +848,9 @@ impl Desktop {
                                     }),
                                 )),
                         )
-                        .when_some(picker_panel, |col, panel| col.child(panel))
+                        .when_some(picker_panel, |col, panel| {
+                            col.child(gpui::deferred(panel).with_priority(2))
+                        })
                         .child(Input::new(&f.apps_input).small().cleanable(true)),
                 )
                 .child(
@@ -682,12 +872,13 @@ impl Desktop {
                 ("p-any", "Любой", None),
                 ("p-tcp", "TCP", Some(6)),
                 ("p-udp", "UDP", Some(17)),
+                ("p-igmp", "IGMP", Some(2)),
                 ("p-icmp", "ICMP", Some(1)),
                 ("p-icmp6", "ICMPv6", Some(58)),
             ] {
                 proto_seg = proto_seg.child(seg_item(id, label, r.protocol == value, p).on_click(
                     cx.listener(move |this, _, _, cx| {
-                        this.editor.as_mut().unwrap().draft.protocol = value;
+                        this.draft.protocol = value;
                         cx.notify()
                     }),
                 ));
@@ -701,7 +892,7 @@ impl Desktop {
             ] {
                 fam_seg = fam_seg.child(seg_item(id, label, r.family == value, p).on_click(
                     cx.listener(move |this, _, _, cx| {
-                        this.editor.as_mut().unwrap().draft.family = value;
+                        this.draft.family = value;
                         cx.notify()
                     }),
                 ));
@@ -715,7 +906,7 @@ impl Desktop {
             ] {
                 dir_seg = dir_seg.child(seg_item(id, label, r.direction == value, p).on_click(
                     cx.listener(move |this, _, _, cx| {
-                        this.editor.as_mut().unwrap().draft.direction = value;
+                        this.draft.direction = value;
                         cx.notify()
                     }),
                 ));
@@ -733,7 +924,7 @@ impl Desktop {
                 zone_seg =
                     zone_seg.child(seg_item(id, label, r.zone == value, p).px_1p5().on_click(
                         cx.listener(move |this, _, _, cx| {
-                            this.editor.as_mut().unwrap().draft.zone = value;
+                            this.draft.zone = value;
                             cx.notify()
                         }),
                     ));
@@ -747,8 +938,7 @@ impl Desktop {
                 ("t-1440", "24ч", Some(1440)),
             ] {
                 timer_seg = timer_seg.child(seg_item(id, label, f.timer_mins == mins, p).on_click(
-                    cx.listener(move |this, _, _, cx| {
-                        let editor = this.editor.as_mut().unwrap();
+                    cx.listener(move |editor, _, _, cx| {
                         editor.timer_mins = mins;
                         editor.timer_changed = true;
                         cx.notify()
@@ -758,73 +948,69 @@ impl Desktop {
 
             let iface_label = match r.interface_luid {
                 None => "Любой интерфейс ▾".to_owned(),
-                Some(luid) => format!("{} ▾", self.interface_label(luid)),
+                Some(luid) => format!("{} ▾", desktop.interface_label(luid)),
             };
             let iface_owner = cx.weak_entity();
-            let iface_ctrl = div()
-                .flex()
-                .items_center()
-                .gap_1p5()
-                .child(
-                    Button::new("editor-iface")
-                        .small()
-                        .label(iface_label)
-                        .dropdown_menu(move |mut menu, _, cx| {
-                            let weak = iface_owner.clone();
-                            menu = menu.item(
-                                gpui_component::menu::PopupMenuItem::new("Любой интерфейс")
-                                    .on_click(move |_, _, cx| {
-                                        let _ = weak.update(cx, |d, cx| {
-                                            if let Some(ed) = &mut d.editor {
+            let iface_ctrl =
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_1p5()
+                    .child(
+                        Button::new("editor-iface")
+                            .small()
+                            .label(iface_label)
+                            .dropdown_menu(move |mut menu, _, cx| {
+                                let weak = iface_owner.clone();
+                                menu = menu.item(
+                                    gpui_component::menu::PopupMenuItem::new("Любой интерфейс")
+                                        .on_click(move |_, _, cx| {
+                                            let _ = weak.update(cx, |ed, cx| {
                                                 ed.draft.interface_luid = None;
                                                 cx.notify();
-                                            }
-                                        });
-                                    }),
-                            );
-                            if let Some(view) = iface_owner.upgrade() {
-                                let d = view.read(cx);
-                                if let Some(Ok(ifaces)) =
-                                    d.system.snapshot.as_ref().map(|s| &s.interfaces)
-                                {
-                                    if !ifaces.is_empty() {
-                                        menu = menu.separator();
-                                    }
-                                    for iface in ifaces {
-                                        let luid = iface.luid;
-                                        let state = if iface.up { "●" } else { "○" };
-                                        let label =
-                                            format!("{state} {} · {}", iface.alias, iface.kind);
-                                        let weak = iface_owner.clone();
-                                        menu = menu.item(
-                                            gpui_component::menu::PopupMenuItem::new(label)
-                                                .on_click(move |_, _, cx| {
-                                                    let _ = weak.update(cx, |d, cx| {
-                                                        if let Some(ed) = &mut d.editor {
+                                            });
+                                        }),
+                                );
+                                if let Some(view) = iface_owner.upgrade() {
+                                    let Some(parent) = view.read(cx).desktop.upgrade() else {
+                                        return menu;
+                                    };
+                                    let d = parent.read(cx);
+                                    if let Some(Ok(ifaces)) =
+                                        d.system.snapshot.as_ref().map(|s| &s.interfaces)
+                                    {
+                                        if !ifaces.is_empty() {
+                                            menu = menu.separator();
+                                        }
+                                        for iface in ifaces {
+                                            let luid = iface.luid;
+                                            let state = if iface.up { "●" } else { "○" };
+                                            let label =
+                                                format!("{state} {} · {}", iface.alias, iface.kind);
+                                            let weak = iface_owner.clone();
+                                            menu = menu.item(
+                                                gpui_component::menu::PopupMenuItem::new(label)
+                                                    .on_click(move |_, _, cx| {
+                                                        let _ = weak.update(cx, |ed, cx| {
                                                             ed.draft.interface_luid = Some(luid);
                                                             cx.notify();
-                                                        }
-                                                    });
-                                                }),
-                                        );
+                                                        });
+                                                    }),
+                                            );
+                                        }
                                     }
                                 }
-                            }
-                            menu
-                        }),
-                )
-                .when(r.interface_luid.is_some(), |d| {
-                    d.child(
-                        btn_ghost("editor-iface-clear", "×", None, p).on_click(cx.listener(
-                            |this, _, _, cx| {
-                                if let Some(ed) = &mut this.editor {
-                                    ed.draft.interface_luid = None;
-                                    cx.notify();
-                                }
-                            },
-                        )),
+                                menu
+                            }),
                     )
-                });
+                    .when(r.interface_luid.is_some(), |d| {
+                        d.child(btn_ghost("editor-iface-clear", "×", None, p).on_click(
+                            cx.listener(|ed, _, _, cx| {
+                                ed.draft.interface_luid = None;
+                                cx.notify();
+                            }),
+                        ))
+                    });
 
             let network_grid = div()
                 .flex_shrink_0()
@@ -914,7 +1100,7 @@ impl Desktop {
                 preview.local = loc;
             }
             let diags =
-                rivet_core::analyze_draft(&self.model.doc, f.index, &preview, Some(now_unix()));
+                rivet_core::analyze_draft(&desktop.model.doc, f.index, &preview, Some(now_unix()));
             if !diags.is_empty() {
                 let mut diag_box = div()
                     .flex_shrink_0()
@@ -952,54 +1138,78 @@ impl Desktop {
             );
         }
 
-        let footer =
-            div()
-                .flex()
-                .gap_2()
-                .items_center()
-                .px_5()
-                .py_3()
-                .rounded_b_xl()
-                .bg(rgb(p.surface_alt))
-                .border_t_1()
-                .border_color(rgb(p.border))
-                .child(
-                    btn_primary(
-                        "apply",
-                        if f.deleting {
-                            "Подтвердить удаление"
-                        } else {
-                            "Применить"
-                        },
-                        None,
-                        p,
-                    )
-                    .on_click(cx.listener(|this, _, window, cx| {
-                        if let Err(e) = this.apply_edit(window, cx) {
-                            this.editor.as_mut().unwrap().error = e
-                        }
-                        cx.notify()
-                    })),
-                )
-                .child(btn_ghost("cancel", "Отмена", None, p).on_click(cx.listener(
-                    |this, _, _, cx| {
-                        this.cancel_edit();
-                        cx.notify()
+        let footer = div()
+            .flex()
+            .gap_2()
+            .items_center()
+            .px_5()
+            .py_3()
+            .rounded_b_xl()
+            .bg(rgb(p.surface_alt))
+            .border_t_1()
+            .border_color(rgb(p.border))
+            .child(
+                btn_primary(
+                    "apply",
+                    if f.deleting {
+                        "Подтвердить удаление"
+                    } else {
+                        "Применить"
                     },
-                )))
-                .child(div().flex_1())
-                .when(f.index.is_some() && !f.deleting, |v| {
+                    None,
+                    p,
+                )
+                .on_click(cx.listener(|this, _, window, cx| {
+                    let result = this.desktop.update(cx, |d, cx| {
+                        let result = d.apply_edit(this, window, cx);
+                        cx.notify();
+                        result
+                    });
+                    match result {
+                        Ok(Ok(())) if this.alert.is_some() => window.remove_window(),
+                        Ok(Err(e)) => this.error = e,
+                        _ => {}
+                    }
+                    cx.notify()
+                })),
+            )
+            .child(btn_ghost("cancel", "Отмена", None, p).on_click(cx.listener(
+                |this, _, w, cx| {
+                    if !this.deleting {
+                        this.close(w, cx)
+                    } else {
+                        this.deleting = false;
+                    }
+                    cx.notify()
+                },
+            )))
+            .child(div().flex_1())
+            .when(
+                f.index.is_some()
+                    && !f.deleting
+                    && !(f.draft.is_system && f.draft.blocklist.is_none()),
+                |v| {
                     v.child(btn_danger("remove", "Удалить", Some(I::Trash), p).on_click(
                         cx.listener(|this, _, _, cx| {
-                            this.editor.as_mut().unwrap().deleting = true;
+                            this.deleting = true;
                             cx.notify()
                         }),
                     ))
-                });
+                },
+            );
 
         div()
             .flex()
             .flex_col()
+            .when(self.alert.is_some(), |v| {
+                v.size_full().bg(rgb(p.surface)).on_action(cx.listener(
+                    |this, _: &ClosePanel, w, cx| {
+                        if !this.dismiss_layer(cx) {
+                            this.close(w, cx);
+                        }
+                    },
+                ))
+            })
             .child(header)
             .child(body)
             .child(footer)

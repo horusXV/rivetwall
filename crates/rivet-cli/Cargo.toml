@@ -12,3 +12,4 @@ rivet-windows = { path = "../rivet-windows" }
 rivet-core = { path = "../rivet-core" }
 rivet-wfp = { path = "../rivet-wfp" }
 rivet-ipc = { path = "../rivet-ipc" }
+rivet-mcp = { path = "../rivet-mcp" }

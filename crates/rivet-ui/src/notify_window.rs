@@ -105,6 +105,7 @@ fn proto_label(proto: u8) -> String {
         6 => "TCP".into(),
         17 => "UDP".into(),
         1 => "ICMP".into(),
+        2 => "IGMP".into(),
         58 => "ICMPv6".into(),
         0 => "IP".into(),
         n => format!("IP/{n}"),
@@ -227,6 +228,14 @@ impl NotifyPopup {
                         let d = desktop.read(cx);
                         (d.alerts.clone(), d.palette())
                     };
+                    cx.observe_window_activation(window, |this: &mut Self, w, cx| {
+                        if !w.is_window_active() && (this.timer_menu_open || this.endpoints_open) {
+                            this.timer_menu_open = false;
+                            this.endpoints_open = false;
+                            cx.notify();
+                        }
+                    })
+                    .detach();
                     let mut popup = Self {
                         desktop: weak_desktop,
                         queue: Vec::new(),
@@ -791,6 +800,8 @@ impl Render for NotifyPopup {
 
         let deny_event = event.clone();
         let weak_desktop = self.desktop.clone();
+        let timer_open = self.timer_menu_open;
+        let endpoints_open = self.endpoints_open;
 
         // Clickable scrollable popover listing all endpoints this app tried to reach
         let endpoints_popover = (self.endpoints_open && more_eps > 0).then(|| {
@@ -847,6 +858,11 @@ impl Render for NotifyPopup {
             div()
                 .absolute()
                 .bottom(px(52.))
+                .occlude()
+                .on_mouse_down_out(cx.listener(|this, _, _, cx| {
+                    this.endpoints_open = false;
+                    cx.notify()
+                }))
                 .right(px(14.))
                 .w(px(268.))
                 .rounded_lg()
@@ -884,6 +900,11 @@ impl Render for NotifyPopup {
             let mut menu = div()
                 .absolute()
                 .bottom(px(48.))
+                .occlude()
+                .on_mouse_down_out(cx.listener(|this, _, _, cx| {
+                    this.timer_menu_open = false;
+                    cx.notify()
+                }))
                 .right(px(14.))
                 .w(px(if event.remote.is_ipv6() { 340. } else { 236. }))
                 .rounded_lg()
@@ -1329,11 +1350,14 @@ impl Render for NotifyPopup {
                                         .text_size(px(10.5))
                                         .text_color(rgb(p.text))
                                         .child(format!("+{more_eps} адр. ▾"))
-                                        .on_click(cx.listener(|this, _, _, cx| {
-                                            this.timer_menu_open = false;
-                                            this.endpoints_open = !this.endpoints_open;
-                                            cx.notify();
-                                        })),
+                                        .on_mouse_down(
+                                            gpui::MouseButton::Left,
+                                            cx.listener(move |this, _, _, cx| {
+                                                this.timer_menu_open = false;
+                                                this.endpoints_open = !endpoints_open;
+                                                cx.notify();
+                                            }),
+                                        ),
                                 )
                             })
                             .when(active.attempts > 1, |v| {
@@ -1361,32 +1385,64 @@ impl Render for NotifyPopup {
                     .bg(rgb(p.surface))
                     .border_t_1()
                     .border_color(rgb(p.border_subtle))
-                    .child(div().flex().items_center().when(queued_apps > 1, |v| {
-                        v.child(
-                            div()
-                                .id("notify-clear-all-btn")
-                                .h(px(28.))
-                                .px_2()
-                                .rounded_md()
-                                .flex()
-                                .items_center()
-                                .cursor_pointer()
-                                .text_size(px(11.5))
-                                .text_color(rgb(p.text_secondary))
-                                .hover(move |s| s.bg(rgb(p.hover)).text_color(rgb(p.text)))
-                                .child("Скрыть все")
-                                .on_click(cx.listener({
-                                    let d_weak = weak_desktop.clone();
-                                    move |this, _, _, cx| {
-                                        this.timer_menu_open = false;
-                                        this.endpoints_open = false;
-                                        let _ = d_weak.update(cx, |d, cx| {
-                                            d.dismiss_all_alerts(cx);
-                                        });
-                                    }
-                                })),
-                        )
-                    }))
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap_1()
+                            .when(can_rule, |v| {
+                                let ev = event.clone();
+                                let owner = weak_desktop.clone();
+                                v.child(
+                                    div()
+                                        .id("notify-new-rule")
+                                        .size(px(28.))
+                                        .justify_center()
+                                        .border_1()
+                                        .border_color(rgb(p.border))
+                                        .rounded_md()
+                                        .flex()
+                                        .items_center()
+                                        .gap_1()
+                                        .cursor_pointer()
+                                        .text_size(px(11.5))
+                                        .text_color(rgb(p.accent))
+                                        .hover(move |s| s.bg(rgb(p.accent_soft)))
+                                        .child(icon(I::ListPlus, p.accent))
+                                        .on_click(cx.listener(move |_, _, _, cx| {
+                                            let _ = owner.update(cx, |d, cx| {
+                                                d.open_alert_editor(ev.clone(), cx)
+                                            });
+                                        })),
+                                )
+                            })
+                            .when(queued_apps > 1, |v| {
+                                v.child(
+                                    div()
+                                        .id("notify-clear-all-btn")
+                                        .h(px(28.))
+                                        .px_2()
+                                        .rounded_md()
+                                        .flex()
+                                        .items_center()
+                                        .cursor_pointer()
+                                        .text_size(px(11.5))
+                                        .text_color(rgb(p.text_secondary))
+                                        .hover(move |s| s.bg(rgb(p.hover)).text_color(rgb(p.text)))
+                                        .child("Скрыть все")
+                                        .on_click(cx.listener({
+                                            let d_weak = weak_desktop.clone();
+                                            move |this, _, _, cx| {
+                                                this.timer_menu_open = false;
+                                                this.endpoints_open = false;
+                                                let _ = d_weak.update(cx, |d, cx| {
+                                                    d.dismiss_all_alerts(cx);
+                                                });
+                                            }
+                                        })),
+                                )
+                            }),
+                    )
                     // Right decision buttons: Block/Dismiss + Split Allow
                     .child(
                         div()
@@ -1495,11 +1551,14 @@ impl Render for NotifyPopup {
                                                 .border_l_1()
                                                 .border_color(rgb(p.accent_hover))
                                                 .hover(move |s| s.bg(rgb(p.accent_hover)))
-                                                .on_click(cx.listener(|this, _, _, cx| {
-                                                    this.endpoints_open = false;
-                                                    this.timer_menu_open = !this.timer_menu_open;
-                                                    cx.notify();
-                                                }))
+                                                .on_mouse_down(
+                                                    gpui::MouseButton::Left,
+                                                    cx.listener(move |this, _, _, cx| {
+                                                        this.endpoints_open = false;
+                                                        this.timer_menu_open = !timer_open;
+                                                        cx.notify();
+                                                    }),
+                                                )
                                                 .child(icon(I::ChevronDown, p.accent_fg)),
                                         )
                                     }),

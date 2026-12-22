@@ -125,6 +125,7 @@ fn load_profile(file: Option<std::path::PathBuf>, resume: bool) -> Result<Loaded
         notice = format!("Ошибка истории · {e}")
     }
 
+    model.complete_system_catalog();
     Ok(Loaded {
         source: file,
         model,
@@ -395,6 +396,7 @@ impl Desktop {
                         this.selected_rule = None;
                         this.app_filter = table::AppFilter::All;
                         this.rule_filter = table::RuleFilter::All;
+                        this.rule_section = RuleSection::User;
                         this.query.update(cx, |s, cx| s.set_value("", window, cx));
                         this.target.update(cx, |s, cx| s.set_value("", window, cx));
                         this.switch(Tab::Apps)

@@ -5003,12 +5003,13 @@ dependencies = [
 
 [[package]]
 name = "rivet-cli"
-version = "1.0.3"
+version = "1.0.4"
 dependencies = [
  "clap",
  "rivet-core",
  "rivet-import",
  "rivet-ipc",
+ "rivet-mcp",
  "rivet-policy",
  "rivet-wfp",
  "rivet-windows",
@@ -5016,7 +5017,7 @@ dependencies = [
 
 [[package]]
 name = "rivet-core"
-version = "1.0.3"
+version = "1.0.4"
 dependencies = [
  "rivet-import",
  "rivet-policy",
@@ -5027,7 +5028,7 @@ dependencies = [
 
 [[package]]
 name = "rivet-events"
-version = "1.0.3"
+version = "1.0.4"
 dependencies = [
  "rivet-policy",
  "serde",
@@ -5035,7 +5036,7 @@ dependencies = [
 
 [[package]]
 name = "rivet-import"
-version = "1.0.3"
+version = "1.0.4"
 dependencies = [
  "rivet-policy",
  "roxmltree",
@@ -5046,7 +5047,7 @@ dependencies = [
 
 [[package]]
 name = "rivet-ipc"
-version = "1.0.3"
+version = "1.0.4"
 dependencies = [
  "rivet-events",
  "rivet-policy",
@@ -5056,8 +5057,22 @@ dependencies = [
 ]
 
 [[package]]
+name = "rivet-mcp"
+version = "1.0.4"
+dependencies = [
+ "rivet-core",
+ "rivet-import",
+ "rivet-policy",
+ "rivet-storage",
+ "rivet-wfp",
+ "rivet-windows",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "rivet-policy"
-version = "1.0.3"
+version = "1.0.4"
 dependencies = [
  "ipnet",
  "serde",
@@ -5065,7 +5080,7 @@ dependencies = [
 
 [[package]]
 name = "rivet-service"
-version = "1.0.3"
+version = "1.0.4"
 dependencies = [
  "clap",
  "rivet-core",
@@ -5080,7 +5095,7 @@ dependencies = [
 
 [[package]]
 name = "rivet-storage"
-version = "1.0.3"
+version = "1.0.4"
 dependencies = [
  "rusqlite",
  "sha2 0.10.9",
@@ -5088,7 +5103,7 @@ dependencies = [
 
 [[package]]
 name = "rivet-ui"
-version = "1.0.3"
+version = "1.0.4"
 dependencies = [
  "embed-resource",
  "gpui",
@@ -5100,6 +5115,7 @@ dependencies = [
  "rivet-core",
  "rivet-events",
  "rivet-import",
+ "rivet-mcp",
  "rivet-policy",
  "rivet-storage",
  "rivet-wfp",
@@ -5109,7 +5125,7 @@ dependencies = [
 
 [[package]]
 name = "rivet-wfp"
-version = "1.0.3"
+version = "1.0.4"
 dependencies = [
  "ipnet",
  "rivet-policy",
@@ -5119,7 +5135,7 @@ dependencies = [
 
 [[package]]
 name = "rivet-windows"
-version = "1.0.3"
+version = "1.0.4"
 dependencies = [
  "rivet-events",
  "rivet-policy",

@@ -28,7 +28,7 @@ use gpui_kit_assets::IconName as I;
 use rivet_core::Model;
 use rivet_policy::{Action, Direction, Flow};
 use rivet_storage::{Revision, Store};
-use table::{AppFilter, RuleFilter};
+use table::{AppFilter, RuleFilter, RuleSection};
 use theme::{btn_ghost, btn_soft, count_pill, icon, seg_item, status_badge};
 
 gpui::actions!(
@@ -190,7 +190,8 @@ struct Desktop {
     muted_alerts: std::collections::HashMap<String, std::time::Instant>,
     notify_window: Option<gpui::WindowHandle<notify_window::NotifyPopup>>,
     notify_opening: bool,
-    editor: Option<editor::Editor>,
+    editor: Option<Entity<editor::Editor>>,
+    alert_editors: Vec<gpui::WeakEntity<editor::Editor>>,
     opening: bool,
     file_input: Option<Entity<InputState>>,
     store: Result<Store, String>,
@@ -208,9 +209,13 @@ struct Desktop {
     selected_rule: Option<usize>,
     app_filter: AppFilter,
     rule_filter: RuleFilter,
+    rule_section: RuleSection,
     reverse: bool,
     folded: [bool; 2],
     query: Entity<InputState>,
+    settings_query: Entity<InputState>,
+    settings_section: settings_view::SettingsSection,
+    settings_scroll: gpui::ScrollHandle,
     target: Entity<InputState>,
     notice: String,
     notice_seen: String,
@@ -792,11 +797,13 @@ impl Desktop {
             return Err("Повторите сохранение или отмените правки перед восстановлением".into());
         }
         self.model.restore(self.store.as_ref().ok(), id)?;
+        self.model.complete_system_catalog();
         self.current = 0;
         self.inspector_open = false;
         self.selected_rule = None;
         self.app_filter = AppFilter::All;
         self.rule_filter = RuleFilter::All;
+        self.rule_section = RuleSection::User;
         self.switch(Tab::Apps);
         self.notice = if let Some(id) = id {
             format!("Восстановлена версия №{id}")
@@ -1216,7 +1223,7 @@ impl Render for Desktop {
         } else {
             self.editor
                 .as_ref()
-                .map(|_| self.editor_view(cx).into_any_element())
+                .map(|form| form.clone().into_any_element())
         };
 
         let content_area = div()
@@ -1285,8 +1292,15 @@ impl Render for Desktop {
             .text_color(rgb(p.text))
             .bg(rgb(p.canvas))
             .on_action(cx.listener(|this, _: &Find, window, cx| {
-                if this.file_input.is_none() && this.editor.is_none() && this.tab != Tab::Settings {
-                    this.query.read(cx).focus_handle(cx).focus(window, cx)
+                if this.file_input.is_none() && this.editor.is_none() {
+                    if this.tab == Tab::Settings {
+                        this.settings_query
+                            .read(cx)
+                            .focus_handle(cx)
+                            .focus(window, cx);
+                    } else {
+                        this.query.read(cx).focus_handle(cx).focus(window, cx);
+                    }
                 }
             }))
             .on_action(cx.listener(|this, _: &SaveVersion, _, cx| {
@@ -1353,7 +1367,7 @@ impl Render for Desktop {
             }))
             .on_action(cx.listener(|this, _: &ClosePanel, w, cx| {
                 if this.editor.is_some() {
-                    this.cancel_edit()
+                    this.cancel_edit(cx)
                 } else if this.file_input.is_some() {
                     this.file_input = None;
                     this.notice.clear()
@@ -1410,11 +1424,21 @@ impl Render for Desktop {
 
 fn main() -> Result<(), String> {
     let args: Vec<std::ffi::OsString> = std::env::args_os().skip(1).collect();
+    if args.iter().any(|a| a == "--mcp") {
+        return rivet_mcp::run_stdio();
+    }
     let skip_uac = args.iter().any(|a| a == "--no-uac");
     let restarting = args.iter().any(|a| a == "--restart-elevated");
+    let update_id = args
+        .iter()
+        .find_map(|arg| arg.to_str()?.strip_prefix("--updated=").map(str::to_owned));
     let file = args
         .into_iter()
-        .find(|a| a != "--no-uac" && a != "--restart-elevated")
+        .find(|a| {
+            a != "--no-uac"
+                && a != "--restart-elevated"
+                && !a.to_string_lossy().starts_with("--updated=")
+        })
         .map(std::path::PathBuf::from);
     if !skip_uac && !rivet_windows::desktop::elevated() {
         if rivet_windows::desktop::relaunch(file.as_deref(), false).is_ok() {
@@ -1427,8 +1451,8 @@ fn main() -> Result<(), String> {
     }
     // ShellExecute may start the elevated child before the original window exits.
     let mut instance = rivet_windows::desktop::Instance::acquire()?;
-    if restarting && rivet_windows::desktop::elevated() {
-        for _ in 0..40 {
+    if update_id.is_some() || (restarting && rivet_windows::desktop::elevated()) {
+        for _ in 0..200 {
             if instance.is_some() {
                 break;
             }
@@ -1497,6 +1521,8 @@ fn main() -> Result<(), String> {
                     window.set_window_title("Rivetwall");
                     let query =
                         cx.new(|cx| InputState::new(window, cx).placeholder("Найти…  Ctrl+F"));
+                    let settings_query =
+                        cx.new(|cx| InputState::new(window, cx).placeholder("Поиск параметров"));
                     let target = cx.new(|cx| {
                         InputState::new(window, cx)
                             .placeholder("192.168.1.10:443 или [2001:db8::1]:443")
@@ -1548,6 +1574,7 @@ fn main() -> Result<(), String> {
                         }).detach();
                         cx.observe(&target, |_, _, cx| cx.notify()).detach();
                         cx.observe(&query, |_, _, cx| cx.notify()).detach();
+                        cx.observe(&settings_query, |_, _, cx| cx.notify()).detach();
                         let mut d = Desktop {
                             settings,
                             system: Default::default(),
@@ -1602,6 +1629,7 @@ fn main() -> Result<(), String> {
                             notify_window: None,
                             notify_opening: false,
                             editor: None,
+                            alert_editors: Vec::new(),
                             opening: false,
                             file_input: None,
                             store,
@@ -1619,9 +1647,13 @@ fn main() -> Result<(), String> {
                             selected_rule: None,
                             app_filter: AppFilter::All,
                             rule_filter: RuleFilter::All,
+                            rule_section:RuleSection::User,
                             reverse: false,
                             folded: [false; 2],
                             query,
+                            settings_query,
+                            settings_section: settings_view::SettingsSection::Appearance,
+                            settings_scroll: gpui::ScrollHandle::new(),
                             target,
                             notice,
                             notice_seen: String::new(),
@@ -1629,6 +1661,10 @@ fn main() -> Result<(), String> {
                             udp: false,
                             inbound: false,
                         };
+                        if let Some(id) = update_id.as_deref() {
+                            rivet_windows::updates::finish_restart(id);
+                            d.notice = format!("Rivetwall обновлён до версии {}", rivet_windows::updates::CURRENT);
+                        }
                         d.sync_subscription();
                         d.refresh(cx);
                         d.start_background_loop(cx);

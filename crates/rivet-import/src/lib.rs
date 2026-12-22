@@ -235,6 +235,8 @@ struct RuleScope {
     expires_at: Option<u64>,
     until_pid: Option<u32>,
     is_system: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    blocklist: Option<rivet_policy::BlocklistCategory>,
 }
 
 impl From<&Rule> for RuleScope {
@@ -247,6 +249,7 @@ impl From<&Rule> for RuleScope {
             expires_at: r.expires_at,
             until_pid: r.until_pid,
             is_system: r.is_system,
+            blocklist: r.blocklist,
         }
     }
 }
@@ -568,6 +571,7 @@ fn rule(n: Node) -> Result<Rule, String> {
     let protocol = match n.attribute("protocol").unwrap_or("0") {
         "0" => None,
         "1" => Some(1),
+        "2" => Some(2),
         "6" => Some(6),
         "17" => Some(17),
         "58" => Some(58),
@@ -613,6 +617,7 @@ fn rule(n: Node) -> Result<Rule, String> {
         expires_at: scope.expires_at,
         until_pid: scope.until_pid,
         is_system: scope.is_system,
+        blocklist: scope.blocklist,
     })
 }
 

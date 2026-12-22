@@ -17,6 +17,7 @@ image = { version = "0.25", default-features = false, features = ["png"] }
 rivet-core = { path = "../rivet-core" }
 rivet-events = { path = "../rivet-events" }
 rivet-wfp = { path = "../rivet-wfp" }
+rivet-mcp = { path = "../rivet-mcp" }
 
 raw-window-handle = "0.6"
 serde_json = "1"

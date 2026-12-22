@@ -23,7 +23,36 @@ pub(super) enum RuleFilter {
     Enabled,
     Allow,
     Block,
+    Disabled,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(super) enum RuleSection {
+    User,
+    System,
     Blocklists,
+}
+impl RuleSection {
+    pub(super) fn of(rule: &rivet_policy::Rule) -> Self {
+        if rule.blocklist_category().is_some() {
+            Self::Blocklists
+        } else if rule.is_system && !rule.is_user_preset() {
+            Self::System
+        } else {
+            Self::User
+        }
+    }
+    fn includes(self, rule: &rivet_policy::Rule, on: bool, filter: RuleFilter) -> bool {
+        self != Self::Blocklists
+            && self == Self::of(rule)
+            && match filter {
+                RuleFilter::All => true,
+                RuleFilter::Enabled => on,
+                RuleFilter::Disabled => !on,
+                RuleFilter::Allow => rule.action == Action::Allow,
+                RuleFilter::Block => rule.action == Action::Block,
+            }
+    }
 }
 
 fn access_label(on: bool, active: usize) -> &'static str {
@@ -57,6 +86,13 @@ fn zone_label(zones: &rivet_policy::ZoneAccess, action: Action, on: bool) -> Str
     format!("{prefix}{}", parts.join(", "))
 }
 
+fn all_zones_match(zones: &rivet_policy::ZoneAccess, action: Action) -> bool {
+    use rivet_policy::NetworkZone::*;
+    [Loopback, Lan, LinkLocal, Cgnat, Wan]
+        .iter()
+        .all(|z| zones.get(z) == Some(&action))
+}
+
 fn access_cell(
     on: bool,
     active: usize,
@@ -66,6 +102,34 @@ fn access_cell(
 ) -> gpui::Div {
     const WIDTH: f32 = 236.;
     if let Some(zones) = zones {
+        if all_zones_match(zones, Action::Block) {
+            return div()
+                .w(px(WIDTH))
+                .flex()
+                .justify_center()
+                .items_center()
+                .flex_shrink_0()
+                .child(
+                    status_badge("Заблокировано", p.red, p.red_soft, p.red_border)
+                        .w_full()
+                        .justify_center()
+                        .h(px(22.)),
+                );
+        }
+        if all_zones_match(zones, Action::Allow) {
+            return div()
+                .w(px(WIDTH))
+                .flex()
+                .justify_center()
+                .items_center()
+                .flex_shrink_0()
+                .child(
+                    status_badge("Все сети", p.green, p.green_soft, p.green_border)
+                        .w_full()
+                        .justify_center()
+                        .h(px(22.)),
+                );
+        }
         let mixed = (on || zones.values().any(|a| *a == Action::Allow))
             && zones.values().any(|a| *a == Action::Block);
         if mixed && compact {
@@ -427,8 +491,17 @@ impl Desktop {
             .copied()
             .filter(|&i| i >= offset && i < max_len)
             .map(|i| i - offset)
+            .filter(|&id| {
+                self.model
+                    .doc
+                    .rules
+                    .get(id)
+                    .is_some_and(|r| !(r.is_system && r.blocklist.is_none()))
+            })
             .collect();
         if rule_indices.is_empty() {
+            self.notice = "Системные правила нельзя удалять".into();
+            cx.notify();
             return;
         }
         let count = rule_indices.len();
@@ -513,13 +586,7 @@ impl Desktop {
                 }
             } else {
                 let r = &self.model.doc.rules[i - offset];
-                let keep = match self.rule_filter {
-                    RuleFilter::All => true,
-                    RuleFilter::Enabled => on,
-                    RuleFilter::Allow => r.action == Action::Allow,
-                    RuleFilter::Block => r.action == Action::Block,
-                    RuleFilter::Blocklists => r.name.starts_with("[Блоклист:"),
-                };
+                let keep = self.rule_section.includes(r, on, self.rule_filter);
                 if !keep {
                     continue;
                 }
@@ -832,8 +899,25 @@ impl Desktop {
                 .map(|e| e.input())
                 .collect::<Vec<_>>()
                 .join("; ");
+            let direction = match r.direction {
+                Direction::Out => "Исх.",
+                Direction::In => "Вход.",
+                Direction::Both => "Оба",
+            };
+            let endpoints = if r.local.is_empty() {
+                endpoints
+            } else {
+                let local = r
+                    .local
+                    .iter()
+                    .map(|e| e.input())
+                    .collect::<Vec<_>>()
+                    .join("; ");
+                format!("{endpoints} · лок. {local}")
+            };
             let proto = match r.protocol {
                 Some(1) => "ICMP",
+                Some(2) => "IGMP",
                 Some(6) => "TCP",
                 Some(17) => "UDP",
                 Some(58) => "ICMPv6",
@@ -880,7 +964,7 @@ impl Desktop {
                                     .text_size(px(11.))
                                     .text_color(rgb(p.text_muted))
                                     .child(format!(
-                                        "{} · {proto} · {endpoints}{iface_suffix}",
+                                        "{} · {proto} · {direction} · {endpoints}{iface_suffix}",
                                         match r.apps.as_slice() {
                                             [] => "Все приложения".into(),
                                             [app] => basename(app).to_owned(),
@@ -1041,6 +1125,14 @@ impl Desktop {
         self.current = i;
         self.selected_rule = None;
         self.rule_filter = RuleFilter::All;
+        self.rule_section = if self.model.doc.rules.iter().any(|r| {
+            RuleSection::of(r) == RuleSection::User
+                && r.apps.iter().any(|a| rivet_policy::same_app(a, &path))
+        }) {
+            RuleSection::User
+        } else {
+            RuleSection::System
+        };
         self.switch(Tab::Rules);
         self.query.update(cx, |s, cx| s.set_value(path, w, cx));
         cx.notify()
@@ -1411,28 +1503,100 @@ impl Desktop {
                             ),
                     )
                     .child(meta_card)
-                    .child(
-                        div()
+                    .child({
+                        let app_zones = self.model.doc.app_zones.get(&id_key);
+                        let is_all_blocked =
+                            app_zones.is_some_and(|zs| all_zones_match(zs, Action::Block));
+                        let is_all_allowed = (on
+                            && !is_all_blocked
+                            && app_zones
+                                .is_none_or(|zs| !zs.values().any(|a| *a == Action::Block)))
+                            || app_zones.is_some_and(|zs| all_zones_match(zs, Action::Allow));
+                        let is_default = !on && app_zones.is_none();
+                        let mut mode_seg = div()
                             .flex()
                             .items_center()
-                            .justify_between()
-                            .p_2p5()
+                            .w_full()
+                            .gap_1()
+                            .p(px(2.))
+                            .rounded_lg()
+                            .bg(rgb(p.segment_bg));
+                        for (idx, (label, active, fg, bg, brd)) in [
+                            (
+                                "Разрешить",
+                                is_all_allowed,
+                                p.green,
+                                p.green_soft,
+                                p.green_border,
+                            ),
+                            ("Авто", is_default, p.text, p.surface, p.border_strong),
+                            ("Запретить", is_all_blocked, p.red, p.red_soft, p.red_border),
+                        ]
+                        .into_iter()
+                        .enumerate()
+                        {
+                            mode_seg = mode_seg.child(
+                                div()
+                                    .id(("insp-mode", idx))
+                                    .flex_1()
+                                    .min_w_0()
+                                    .h(px(26.))
+                                    .px_1()
+                                    .rounded_md()
+                                    .border_1()
+                                    .border_color(rgb(if active { brd } else { p.segment_bg }))
+                                    .bg(rgb(if active { bg } else { p.segment_bg }))
+                                    .flex()
+                                    .items_center()
+                                    .justify_center()
+                                    .text_size(px(11.5))
+                                    .font_weight(if active {
+                                        FontWeight::SEMIBOLD
+                                    } else {
+                                        FontWeight::MEDIUM
+                                    })
+                                    .text_color(rgb(if active { fg } else { p.text_muted }))
+                                    .cursor_pointer()
+                                    .hover(move |el| {
+                                        if active {
+                                            el
+                                        } else {
+                                            el.bg(rgb(p.surface))
+                                                .border_color(rgb(brd))
+                                                .text_color(rgb(fg))
+                                        }
+                                    })
+                                    .child(label)
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        match idx {
+                                            0 => this.toggle(i, true),
+                                            1 => this.toggle(i, false),
+                                            _ => {
+                                                this.model.block_app_all(i);
+                                                this.current = i;
+                                                this.notice =
+                                                    "Доступ приложения заблокирован".into();
+                                            }
+                                        }
+                                        cx.notify()
+                                    })),
+                            );
+                        }
+                        div()
+                            .p_2()
                             .rounded_lg()
                             .bg(rgb(p.surface_alt))
+                            .flex()
+                            .flex_col()
+                            .gap_1p5()
                             .child(
                                 div()
-                                    .text_size(px(12.5))
-                                    .font_weight(FontWeight::MEDIUM)
-                                    .text_color(rgb(p.text))
+                                    .text_size(px(11.))
+                                    .text_color(rgb(p.text_muted))
                                     .child("Общий доступ"),
                             )
-                            .child(toggle_switch("insp-sw", on, p).on_click(cx.listener(
-                                move |this, _, _, cx| {
-                                    this.toggle(i, !on);
-                                    cx.notify()
-                                },
-                            ))),
-                    )
+                            .child(mode_seg)
+                    })
                     .child({
                         use rivet_policy::zone::NetworkZone;
                         let mut zone_btns = div().flex().flex_col().gap_1();
@@ -1886,13 +2050,174 @@ impl Desktop {
                         ),
                 )
                 .child(div().flex_1())
-                .child(
-                    btn_danger("insp-del-rule", "Удалить правило", Some(I::Trash), p)
-                        .w_full()
-                        .on_click(cx.listener(move |this, _, w, cx| this.confirm_delete(i, w, cx))),
-                )
+                .when(!(r.is_system && r.blocklist.is_none()), |v| {
+                    v.child(
+                        btn_danger("insp-del-rule", "Удалить правило", Some(I::Trash), p)
+                            .w_full()
+                            .on_click(
+                                cx.listener(move |this, _, w, cx| this.confirm_delete(i, w, cx)),
+                            ),
+                    )
+                })
                 .into_any_element(),
         )
+    }
+
+    fn reset_rule_selection(&mut self) {
+        self.selected_rule = None;
+        self.selected_rules.clear();
+        self.selection_anchor = None;
+        self.drag_selecting = false;
+        self.inspector_open = false;
+        self.folded = [false; 2];
+        self.scroll.rules = Default::default();
+    }
+
+    fn rule_tabs(&self, cx: &mut Context<Self>) -> gpui::Div {
+        let p = self.palette();
+        let mut tabs = div()
+            .flex()
+            .items_center()
+            .gap_4()
+            .px_5()
+            .h(px(42.))
+            .flex_shrink_0()
+            .bg(rgb(p.surface))
+            .border_b_1()
+            .border_color(rgb(p.border));
+        for (idx, (section, label)) in [
+            (RuleSection::User, "Пользовательские"),
+            (RuleSection::System, "Системные"),
+            (RuleSection::Blocklists, "Блоклисты"),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let active = self.rule_section == section;
+            let count = if section == RuleSection::Blocklists {
+                rivet_policy::BlocklistCategory::ALL.len()
+            } else {
+                self.model
+                    .doc
+                    .rules
+                    .iter()
+                    .filter(|r| RuleSection::of(r) == section)
+                    .count()
+            };
+            let fg = if active { p.accent } else { p.text_secondary };
+            tabs = tabs.child(
+                div()
+                    .id(("rule-section", idx))
+                    .h_full()
+                    .flex()
+                    .items_center()
+                    .gap_1p5()
+                    .px_1()
+                    .cursor_pointer()
+                    .border_b_2()
+                    .border_color(rgb(if active { p.accent } else { p.surface }))
+                    .text_size(px(13.))
+                    .font_weight(if active {
+                        FontWeight::SEMIBOLD
+                    } else {
+                        FontWeight::MEDIUM
+                    })
+                    .text_color(rgb(fg))
+                    .hover(move |v| v.text_color(rgb(p.accent)))
+                    .child(label)
+                    .child(count_pill(
+                        count.to_string(),
+                        fg,
+                        if active { p.accent_soft } else { p.surface_alt },
+                    ))
+                    .on_click(cx.listener(move |d, _, w, cx| {
+                        if d.rule_section != section {
+                            d.rule_section = section;
+                            d.rule_filter = RuleFilter::All;
+                            d.reset_rule_selection();
+                            d.clear_search(w, cx);
+                            cx.notify();
+                        }
+                    })),
+            );
+        }
+        tabs
+    }
+
+    fn blocklists(&self, q: &str, cx: &mut Context<Self>) -> impl IntoElement {
+        use rivet_policy::{BlocklistCategory as Category, BlocklistMode as Mode};
+        let p = self.palette();
+        let mut pane = div()
+            .id("blocklists")
+            .flex_1()
+            .min_h_0()
+            .overflow_y_scroll()
+            .bg(rgb(p.surface))
+            .px_5()
+            .py_3()
+            .text_size(px(13.))
+            .text_color(rgb(p.text));
+        pane=pane.child(div().text_size(px(12.)).text_color(rgb(p.text_secondary)).pb_2()
+            .child("Списки блокируют исходящий TCP для всех приложений. Диапазоны пересекаются, поэтому другой включённый список может по-прежнему блокировать адрес."));
+        let mut any = false;
+        for (idx, cat) in Category::ALL.into_iter().enumerate() {
+            let title = match cat {
+                Category::Spyware => "Телеметрия и отчёты об ошибках",
+                Category::WindowsUpdate => "Обновления Windows",
+                Category::Extra => "Реклама и отслеживание",
+            };
+            let cidrs = rivet_policy::blocklist_rules(cat, Action::Block)
+                .into_iter()
+                .flat_map(|r| r.remote)
+                .map(|e| e.input())
+                .collect::<Vec<_>>()
+                .join("   ");
+            if !q.is_empty() && !title.to_lowercase().contains(q) && !cidrs.contains(q) {
+                continue;
+            }
+            any = true;
+            let mode = self.model.blocklist_mode(cat);
+            let mut choices = div()
+                .flex()
+                .items_center()
+                .flex_shrink_0()
+                .rounded_lg()
+                .gap_0p5()
+                .p(px(3.))
+                .bg(rgb(p.segment_bg));
+            for (id, next, label) in [
+                ("list-off", Mode::Disabled, "Выкл."),
+                ("list-block", Mode::Block, "Блокировать"),
+            ] {
+                let selected = mode == next;
+                let colors = if next == Mode::Block {
+                    Palette {
+                        text: p.red,
+                        surface: p.red_soft,
+                        border: p.red_border,
+                        ..p
+                    }
+                } else {
+                    p
+                };
+                choices = choices.child(seg_item((id, idx), label, selected, colors).on_click(
+                    cx.listener(move |d, _, _, cx| {
+                        if !selected {
+                            d.model.apply_blocklist(cat, next);
+                            d.reset_rule_selection();
+                            cx.notify();
+                        }
+                    }),
+                ));
+            }
+            pane=pane.child(div().border_t_1().border_color(rgb(p.border_subtle)).py_4().flex().flex_col().gap_2()
+                .child(div().flex().items_center().justify_between().gap_3().child(div().flex().items_center().gap_2()
+                    .font_weight(FontWeight::SEMIBOLD).child(dot(match mode{Mode::Block=>p.red,Mode::Disabled=>p.text_muted,_=>p.amber})).child(title)).child(choices))
+                .when(matches!(mode,Mode::Allow|Mode::Mixed),|row|row.child(div().text_color(rgb(p.amber)).text_size(px(12.))
+                    .child(if mode==Mode::Allow{"В старом профиле эти адреса разрешены. Выберите «Выкл.», чтобы убрать разрешение."}else{"Применена часть списка или разные действия. Выберите режим для всего списка."})))
+                .child(div().font_family("Consolas").text_size(px(12.)).text_color(rgb(p.text_secondary)).child(cidrs)));
+        }
+        pane.when(!any, |v| v.child("Нет списков по текущему запросу"))
     }
 
     pub(super) fn table(
@@ -1902,10 +2227,20 @@ impl Desktop {
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
         let p = self.palette();
+        let sections = (self.tab == Tab::Rules).then(|| self.rule_tabs(cx));
+        if self.tab == Tab::Rules && self.rule_section == RuleSection::Blocklists {
+            return div()
+                .flex()
+                .flex_col()
+                .flex_1()
+                .min_h_0()
+                .children(sections)
+                .child(self.blocklists(q, cx));
+        }
         let rows = self.visible_rows(q);
         let apps = self.tab == Tab::Apps;
         let compact = width < px(if apps { 1440. } else { 1320. });
-        let narrow = width < px(if apps { 1160. } else { 1050. });
+        let narrow = width < px(if apps { 1280. } else { 1050. });
         let all_folded = self.folded.iter().all(|&f| f);
 
         let mut seg = div()
@@ -1940,17 +2275,23 @@ impl Desktop {
             for (idx, (f, label)) in [
                 (RuleFilter::All, "Все"),
                 (RuleFilter::Enabled, "Активные"),
-                (RuleFilter::Allow, "Разрешить"),
-                (RuleFilter::Block, "Блокировать"),
-                (RuleFilter::Blocklists, "Блоклисты"),
+                (RuleFilter::Disabled, "Отключённые"),
+                (RuleFilter::Allow, "Разрешения"),
+                (RuleFilter::Block, "Запреты"),
             ]
             .into_iter()
             .enumerate()
             {
+                if self.rule_section == RuleSection::System
+                    && matches!(f, RuleFilter::Allow | RuleFilter::Block)
+                {
+                    continue;
+                }
                 seg = seg.child(
                     seg_item(("rf", idx), label, self.rule_filter == f, p).on_click(cx.listener(
                         move |this, _, _, cx| {
                             this.rule_filter = f;
+                            this.reset_rule_selection();
                             cx.notify()
                         },
                     )),
@@ -1971,6 +2312,27 @@ impl Desktop {
             .flex_shrink_0()
             .child(seg)
             .child(div().flex_1().min_w(px(4.)))
+            .when(apps && !narrow && !self.missing.is_empty(), |bar| {
+                let missing_n = self.missing.len();
+                bar.child(
+                    btn_soft(
+                        "purge-unused-apps",
+                        format!("Очистить ({missing_n})"),
+                        Some(I::Trash),
+                        p,
+                    )
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        let n = this.model.purge_unused();
+                        this.missing.clear();
+                        this.selected_apps.clear();
+                        this.current = this
+                            .current
+                            .min(this.model.doc.apps.len().saturating_sub(1));
+                        this.notice = format!("Удалено неиспользуемых приложений: {n}");
+                        cx.notify();
+                    })),
+                )
+            })
             .when(!narrow, |bar| {
                 bar.child(
                     btn_ghost(
@@ -2023,6 +2385,7 @@ impl Desktop {
                 let cols_owner = cx.weak_entity();
                 let cols = self.settings.columns.clone();
                 let compact_paths = self.settings.show_filenames_only;
+                let missing_n = self.missing.len();
                 Button::new(if apps { "apps-cols" } else { "rules-cols" })
                     .small()
                     .label(if narrow {
@@ -2059,6 +2422,11 @@ impl Desktop {
                                     },
                                 ));
                             let menu = if apps {
+                                let purge_label = if missing_n > 0 {
+                                    format!("Удалить отсутствующие ({missing_n})")
+                                } else {
+                                    "Удалить отсутствующие".into()
+                                };
                                 menu.item(menus::command(
                                     &cols_owner,
                                     "Сначала новые",
@@ -2066,6 +2434,23 @@ impl Desktop {
                                     |d, _, _| {
                                         d.reverse = false;
                                         d.newest = true;
+                                    },
+                                ))
+                                .item(menus::command(
+                                    &cols_owner,
+                                    purge_label,
+                                    I::Trash,
+                                    |d, _, _| {
+                                        let n = d.model.purge_unused();
+                                        d.missing.clear();
+                                        d.selected_apps.clear();
+                                        d.current =
+                                            d.current.min(d.model.doc.apps.len().saturating_sub(1));
+                                        d.notice = if n > 0 {
+                                            format!("Удалено неиспользуемых приложений: {n}")
+                                        } else {
+                                            "Неиспользуемых приложений не найдено".into()
+                                        };
                                     },
                                 ))
                             } else {
@@ -2369,130 +2754,23 @@ impl Desktop {
                                     },
                                 )),
                             )
-                            .child(
-                                btn_danger(
-                                    "bulk-rules-delete",
-                                    format!("Удалить ({selected_count})"),
-                                    Some(I::Trash),
-                                    p,
+                            .when(self.rule_section != RuleSection::System, |bar| {
+                                bar.child(
+                                    btn_danger(
+                                        "bulk-rules-delete",
+                                        format!("Удалить ({selected_count})"),
+                                        Some(I::Trash),
+                                        p,
+                                    )
+                                    .h(px(28.))
+                                    .on_click(cx.listener(
+                                        |this, _, w, cx| {
+                                            this.confirm_delete_selected_rules(w, cx);
+                                        },
+                                    )),
                                 )
-                                .h(px(28.))
-                                .on_click(cx.listener(
-                                    |this, _, w, cx| {
-                                        this.confirm_delete_selected_rules(w, cx);
-                                    },
-                                )),
-                            ),
-                    ),
-            );
-        }
-
-        if !apps && self.rule_filter == RuleFilter::Blocklists {
-            use rivet_policy::{BlocklistCategory, BlocklistMode};
-            let blocklist_row = |id_prefix: &'static str,
-                                 title: &'static str,
-                                 desc: &'static str,
-                                 cat: BlocklistCategory,
-                                 current: BlocklistMode,
-                                 cx: &mut Context<Self>| {
-                let mut seg = div()
-                    .flex()
-                    .items_center()
-                    .gap_0p5()
-                    .p(px(3.))
-                    .rounded_lg()
-                    .bg(rgb(p.segment_bg));
-                for (idx, mode) in [
-                    BlocklistMode::Disabled,
-                    BlocklistMode::Allow,
-                    BlocklistMode::Block,
-                ]
-                .into_iter()
-                .enumerate()
-                {
-                    seg = seg.child(
-                        seg_item((id_prefix, idx), mode.label(), current == mode, p).on_click(
-                            cx.listener(move |this, _, _, cx| {
-                                this.model.apply_blocklist(cat, mode);
-                                this.notice = format!("Блоклист обновлён ({})", mode.label());
-                                cx.notify()
                             }),
-                        ),
-                    );
-                }
-                div()
-                    .flex()
-                    .items_center()
-                    .justify_between()
-                    .gap_4()
-                    .py_2()
-                    .border_t_1()
-                    .border_color(rgb(p.border_subtle))
-                    .child(
-                        div()
-                            .flex()
-                            .flex_col()
-                            .gap_0p5()
-                            .child(
-                                div()
-                                    .text_size(px(13.))
-                                    .font_weight(FontWeight::MEDIUM)
-                                    .text_color(rgb(p.text))
-                                    .child(title),
-                            )
-                            .child(
-                                div()
-                                    .text_size(px(11.5))
-                                    .text_color(rgb(p.text_muted))
-                                    .child(desc),
-                            ),
-                    )
-                    .child(seg)
-            };
-            list_pane = list_pane.child(
-                div()
-                    .flex_shrink_0()
-                    .flex()
-                    .flex_col()
-                    .gap_1()
-                    .px_5()
-                    .py_3()
-                    .bg(rgb(p.surface))
-                    .border_b_1()
-                    .border_color(rgb(p.border))
-                    .when(self.settings.show_section_hints, |d| {
-                        d.child(
-                            div()
-                                .text_size(px(12.))
-                                .text_color(rgb(p.text_muted))
-                                .pb_1()
-                                .child("Встроенные наборы IP-адресов (как Blocklist в simplewall). Включение режима «Блокировать» или «Разрешить» добавляет соответствующие правила в профиль."),
-                        )
-                    })
-                    .child(blocklist_row(
-                        "bl-spy",
-                        "Телеметрия (Spyware)",
-                        "Узлы телеметрии DiagTrack и отчётов об ошибках Watson",
-                        BlocklistCategory::Spyware,
-                        self.model.blocklist_mode(BlocklistCategory::Spyware),
-                        cx,
-                    ))
-                    .child(blocklist_row(
-                        "bl-upd",
-                        "Центр обновления Windows",
-                        "Контроль сетевого доступа Windows Update и Delivery Optimization",
-                        BlocklistCategory::WindowsUpdate,
-                        self.model.blocklist_mode(BlocklistCategory::WindowsUpdate),
-                        cx,
-                    ))
-                    .child(blocklist_row(
-                        "bl-ext",
-                        "Дополнительные узлы (Extra)",
-                        "IP-диапазоны рекламы и отслеживания",
-                        BlocklistCategory::Extra,
-                        self.model.blocklist_mode(BlocklistCategory::Extra),
-                        cx,
-                    )),
+                    ),
             );
         }
 
@@ -2501,7 +2779,16 @@ impl Desktop {
                 .duration_since(std::time::UNIX_EPOCH)
                 .ok()
                 .map(|d| d.as_secs());
-            let diags = self.model.diagnostics(now);
+            let mut diags = self.model.diagnostics(now);
+            diags.retain(|d| {
+                d.rule_index.is_none_or(|i| {
+                    self.model
+                        .doc
+                        .rules
+                        .get(i)
+                        .is_some_and(|r| RuleSection::of(r) == self.rule_section)
+                })
+            });
             if !diags.is_empty() {
                 list_pane = list_pane.child(
                     div()
@@ -2538,31 +2825,25 @@ impl Desktop {
                         .py_8()
                         .text_color(rgb(p.text_muted))
                         .child(icon(I::Search, p.text_muted))
-                        .child(if !apps && self.rule_filter == RuleFilter::Blocklists {
-                            "Включите нужный блоклист выше, чтобы добавить его правила в профиль"
-                        } else if filtered {
+                        .child(if filtered {
                             "Нет записей по текущему фильтру"
                         } else if apps {
                             "В профиле пока нет приложений"
                         } else {
                             "В профиле пока нет правил"
                         })
-                        .when(
-                            filtered
-                                && !(self.tab == Tab::Rules
-                                    && self.rule_filter == RuleFilter::Blocklists),
-                            |e| {
-                                e.child(
-                                    btn_soft("clear-filters", "Сбросить фильтры", None, p)
-                                        .on_click(cx.listener(|this, _, w, cx| {
-                                            this.app_filter = AppFilter::All;
-                                            this.rule_filter = RuleFilter::All;
-                                            this.clear_search(w, cx);
-                                            cx.notify()
-                                        })),
-                                )
-                            },
-                        ),
+                        .when(filtered, |e| {
+                            e.child(
+                                btn_soft("clear-filters", "Сбросить фильтры", None, p).on_click(
+                                    cx.listener(|this, _, w, cx| {
+                                        this.app_filter = AppFilter::All;
+                                        this.rule_filter = RuleFilter::All;
+                                        this.clear_search(w, cx);
+                                        cx.notify()
+                                    }),
+                                ),
+                            )
+                        }),
                 )
             })
             .child(scroll_list(
@@ -2595,6 +2876,7 @@ impl Desktop {
             .flex_col()
             .flex_1()
             .min_h_0()
+            .children(sections)
             .children(controls)
             .child(split)
     }
@@ -2610,6 +2892,24 @@ fn newest_first(group: &mut [(String, usize)], doc: &rivet_core::Document) {
 }
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn rules_are_partitioned_before_action_filters() {
+        use super::{RuleFilter as F, RuleSection as S};
+        use rivet_policy::{Action, BlocklistCategory as C, Rule, blocklist_rules};
+        let blocked = Rule::default_empty();
+        assert!(S::User.includes(&blocked, true, F::Block));
+        let list = blocklist_rules(C::Spyware, Action::Block).remove(0);
+        assert_eq!(S::of(&list), S::Blocklists);
+        for section in [S::User, S::System, S::Blocklists] {
+            assert!(!section.includes(&list, true, F::Block));
+        }
+        let mut legacy = rivet_policy::system_rule_by_name("HTTP").unwrap();
+        legacy.is_system = true;
+        assert_eq!(S::of(&legacy), S::User);
+        let dns = rivet_policy::system_rule_by_name("DNS").unwrap();
+        assert!(S::System.includes(&dns, false, F::Disabled));
+        assert!(!S::User.includes(&dns, true, F::Allow));
+    }
     #[test]
     fn dates_beat_import_order_and_ties_use_latest_position() {
         let mut model = super::Model::new(

@@ -152,6 +152,7 @@ fn protocol(n: u8) -> String {
         6 => "TCP".into(),
         17 => "UDP".into(),
         1 => "ICMP".into(),
+        2 => "IGMP".into(),
         58 => "ICMPv6".into(),
         0 => "—".into(),
         _ => n.to_string(),
@@ -262,7 +263,7 @@ fn event_rule(e: &Event) -> Option<Rule> {
     })
 }
 
-fn alert_rule(e: &Event) -> Option<Rule> {
+pub(super) fn alert_rule(e: &Event) -> Option<Rule> {
     if !can_create_rule(e) {
         return None;
     }
@@ -2165,6 +2166,32 @@ mod tests {
             unknown_filter: false,
         }
     }
+    #[test]
+    fn alert_editor_preserves_scope_and_only_dismisses_the_matching_endpoint() {
+        let e = sample_event();
+        let draft = alert_rule(&e).unwrap();
+        assert_eq!(draft.remote[0].input(), "[2001:db8::1]:53");
+        assert_eq!(draft.apps, [e.app.clone().unwrap()]);
+        assert_eq!((draft.protocol, draft.direction), (Some(17), Direction::In));
+        let mut other = e.clone();
+        other.app.as_mut().unwrap().make_ascii_uppercase();
+        other.count += 1;
+        assert!(editor::same_endpoint(&e, &other));
+        other.direction = Direction::Out;
+        assert!(!editor::same_endpoint(&e, &other));
+        other.direction = e.direction;
+        other.protocol = 6;
+        assert!(!editor::same_endpoint(&e, &other));
+        other.protocol = e.protocol;
+        other.remote.set_port(443);
+        assert!(!editor::same_endpoint(&e, &other));
+        other.remote.set_port(0);
+        assert!(alert_rule(&other).is_none());
+        other.remote = e.remote;
+        other.app = None;
+        assert!(alert_rule(&other).is_none());
+    }
+
     #[test]
     fn cyrillic_notifications_group_by_path_and_zone() {
         let disk = r"C:\YandexMusic\Яндекс Музыка.exe";

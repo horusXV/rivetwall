@@ -1,0 +1,15 @@
+[package]
+name = "rivet-mcp"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+rivet-core = { path = "../rivet-core" }
+rivet-import = { path = "../rivet-import" }
+rivet-policy = { path = "../rivet-policy" }
+rivet-storage = { path = "../rivet-storage" }
+rivet-wfp = { path = "../rivet-wfp" }
+rivet-windows = { path = "../rivet-windows" }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"

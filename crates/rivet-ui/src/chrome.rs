@@ -29,7 +29,13 @@ impl Desktop {
         let p = self.palette();
         let filtering = self.filtering;
         let apps_count = self.model.doc.apps.len();
-        let rules_count = self.model.doc.rules.len();
+        let rules_count = self
+            .model
+            .doc
+            .rules
+            .iter()
+            .filter(|r| r.blocklist_category().is_none())
+            .count();
         let win_count = self
             .system
             .snapshot
@@ -331,6 +337,20 @@ impl Desktop {
                                         }),
                                     );
                                 }
+                                menu = menu.separator().item(
+                                    gpui_component::menu::PopupMenuItem::new("Удалить все таймеры")
+                                        .icon(I::Trash)
+                                        .danger()
+                                        .on_click({
+                                            let weak = timer_owner.clone();
+                                            move |_, _, cx| {
+                                                let _ = weak.update(cx, |d, cx| {
+                                                    d.clear_all_timers(cx);
+                                                    cx.notify()
+                                                });
+                                            }
+                                        }),
+                                );
                             }
                             menu
                         }),
@@ -567,41 +587,19 @@ impl Desktop {
 
         match self.tab {
             Tab::Rules => {
-                header = header
-                    .child(
-                        btn_soft(
-                            "hdr-sys-rules",
-                            if compact || dirty {
-                                "Сист."
-                            } else {
-                                "Системные"
-                            },
-                            Some(I::Shield),
-                            p,
-                        )
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            let added = this.model.ensure_system_rules();
-                            this.notice = if added > 0 {
-                                format!("Добавлено системных правил: {added}")
-                            } else {
-                                "Системные правила уже загружены".into()
-                            };
-                            cx.notify()
-                        })),
+                header = header.child(
+                    btn_primary(
+                        "hdr-new-rule",
+                        if compact || dirty {
+                            "Правило"
+                        } else {
+                            "Новое правило"
+                        },
+                        Some(I::Plus),
+                        p,
                     )
-                    .child(
-                        btn_primary(
-                            "hdr-new-rule",
-                            if compact || dirty {
-                                "Правило"
-                            } else {
-                                "Новое правило"
-                            },
-                            Some(I::Plus),
-                            p,
-                        )
-                        .on_click(cx.listener(|this, _, w, cx| this.edit(false, w, cx))),
-                    );
+                    .on_click(cx.listener(|this, _, w, cx| this.edit(false, w, cx))),
+                );
             }
             Tab::Windows => {
                 header = header.child(
@@ -717,6 +715,31 @@ impl Desktop {
             )
         }
         header.child(controls)
+    }
+
+    pub(super) fn clear_all_timers(&mut self, cx: &mut Context<Self>) {
+        let app_paths: Vec<String> = self.timers.keys().cloned().collect();
+        for path in app_paths {
+            self.change_timer(&path, None, cx);
+        }
+        let offset = self.model.doc.apps.len();
+        let timed_rules: Vec<usize> = self
+            .model
+            .doc
+            .rules
+            .iter()
+            .enumerate()
+            .filter_map(|(idx, r)| {
+                let flag_idx = offset + idx;
+                (r.expires_at.is_some()
+                    && self.model.doc.flags.get(flag_idx).copied().unwrap_or(false))
+                .then_some(flag_idx)
+            })
+            .collect();
+        for flag_idx in timed_rules {
+            self.toggle(flag_idx, false);
+        }
+        self.notice = "Все таймеры удалены".into();
     }
 
     pub(super) fn clear_search(&mut self, w: &mut Window, cx: &mut Context<Self>) {

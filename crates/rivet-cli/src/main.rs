@@ -19,6 +19,8 @@ enum Transport {
 }
 #[derive(Subcommand)]
 enum Command {
+    /// Запустить read-only MCP-сервер (JSON-RPC 2.0 через stdio) для подключения нейросетей
+    Mcp,
     /// Проверить доступ к WFP и получить сводку по Windows
     Windows {
         #[arg(long)]
@@ -110,6 +112,7 @@ enum Command {
 fn run() -> Result<(), String> {
     let Cli { cmd, saved } = Cli::parse();
     let path = match &cmd {
+        Command::Mcp => return rivet_mcp::run_stdio(),
         Command::Windows { list } => {
             let info = rivet_windows::inspect(false);
             println!(
@@ -408,7 +411,8 @@ fn run() -> Result<(), String> {
         p.version
     );
     match cmd {
-        Command::Windows { .. }
+        Command::Mcp
+        | Command::Windows { .. }
         | Command::ServiceStatus { .. }
         | Command::ServiceAllow { .. }
         | Command::ServiceBlock { .. }

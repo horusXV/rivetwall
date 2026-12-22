@@ -65,12 +65,22 @@ pub(super) fn profile_menu(
             .item(command(
                 owner,
                 if on {
-                    "Снять общее разрешение"
+                    "Сбросить к умолчанию"
                 } else {
-                    "Разрешить приложение"
+                    "Разрешить все сети"
                 },
-                if on { I::Ban } else { I::Check },
+                if on { I::RefreshCw } else { I::Check },
                 move |this, _, _| this.toggle(index, !on),
+            ))
+            .item(command(
+                owner,
+                "Заблокировать все сети",
+                I::Ban,
+                move |this, _, _| {
+                    this.model.block_app_all(index);
+                    this.current = index;
+                    this.notice = "Доступ приложения заблокирован".into();
+                },
             ))
             .item(
                 command(
@@ -238,12 +248,13 @@ pub(super) fn profile_menu(
             .separator()
             .item(copy("Копировать название", r.name.clone()))
             .item(copy("Копировать адрес", addr))
-            .separator()
-            .item(
-                command(owner, "Удалить…", I::Trash, move |this, w, cx| {
-                    this.confirm_delete(index, w, cx)
-                })
-                .danger(),
-            )
+            .when(!r.is_system, |m| {
+                m.separator().item(
+                    command(owner, "Удалить…", I::Trash, move |this, w, cx| {
+                        this.confirm_delete(index, w, cx)
+                    })
+                    .danger(),
+                )
+            })
     }
 }
