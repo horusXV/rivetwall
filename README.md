@@ -19,9 +19,9 @@
 
 <p align="center">
 	<picture>
-		<source media="(prefers-color-scheme: dark)" srcset="images/rivetwall-apps-dark.png" />
-		<source media="(prefers-color-scheme: light)" srcset="images/rivetwall-apps-light.png" />
-		<img src="images/rivetwall-apps-light.png" alt="Rivetwall Apps view with 3-state access control and per-zone permissions" />
+		<source media="(prefers-color-scheme: dark)" srcset="images/en/rivetwall-apps-dark.png" />
+		<source media="(prefers-color-scheme: light)" srcset="images/en/rivetwall-apps-light.png" />
+		<img src="images/en/rivetwall-apps-light.png" alt="Rivetwall Apps view with 3-state access control and per-zone permissions" />
 	</picture>
 </p>
 
@@ -29,24 +29,24 @@
 <summary>More screenshots — Light &amp; Dark themes (apps, rules, editor, settings, MCP)</summary>
 
 #### Apps (Light / Dark)
-![Rivetwall Apps — Light theme](images/rivetwall-apps-light.png)
-![Rivetwall Apps — Dark theme](images/rivetwall-apps-dark.png)
+![Rivetwall Apps — Light theme](images/en/rivetwall-apps-light.png)
+![Rivetwall Apps — Dark theme](images/en/rivetwall-apps-dark.png)
 
 #### Rules (Light / Dark)
-![Rivetwall Rules — Light theme](images/rivetwall-rules-light.png)
-![Rivetwall Rules — Dark theme](images/rivetwall-rules-dark.png)
+![Rivetwall Rules — Light theme](images/en/rivetwall-rules-light.png)
+![Rivetwall Rules — Dark theme](images/en/rivetwall-rules-dark.png)
 
 #### Rule Editor (Light / Dark)
-![Rivetwall Rule Editor — Light theme](images/rivetwall-editor-light.png)
-![Rivetwall Rule Editor — Dark theme](images/rivetwall-editor-dark.png)
+![Rivetwall Rule Editor — Light theme](images/en/rivetwall-editor-light.png)
+![Rivetwall Rule Editor — Dark theme](images/en/rivetwall-editor-dark.png)
 
 #### Settings (Light / Dark)
-![Rivetwall Settings — Light theme](images/rivetwall-settings-light.png)
-![Rivetwall Settings — Dark theme](images/rivetwall-settings-dark.png)
+![Rivetwall Settings — Light theme](images/en/rivetwall-settings-light.png)
+![Rivetwall Settings — Dark theme](images/en/rivetwall-settings-dark.png)
 
 #### AI Access / MCP (Light / Dark)
-![Rivetwall MCP Settings — Light theme](images/rivetwall-mcp-light.png)
-![Rivetwall MCP Settings — Dark theme](images/rivetwall-mcp-dark.png)
+![Rivetwall MCP Settings — Light theme](images/en/rivetwall-mcp-light.png)
+![Rivetwall MCP Settings — Dark theme](images/en/rivetwall-mcp-dark.png)
 
 </details>
 
