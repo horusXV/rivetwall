@@ -18,20 +18,23 @@
 -------
 
 <p align="center">
-	<img src="images/rivetwall-light.png" alt="Приложения в светлой теме Rivetwall с настройками доступа по зонам" />
+	<img src="images/rivetwall-apps.png" alt="Приложения в Rivetwall с трёхпозиционным доступом и настройками по зонам" />
 </p>
 
 <details>
-<summary>Ещё скриншоты (правила, редактор и настройки)</summary>
+<summary>Ещё скриншоты (правила, редактор, настройки и MCP)</summary>
 
 #### Правила
-![Правила Rivetwall и параметры выбранного правила](images/rivetwall-rules.png)
+![Правила Rivetwall: пользовательские, системные и блоклисты](images/rivetwall-rules.png)
 
 #### Редактор правила
-![Настройка правила для приложения и адреса](images/rivetwall-editor.png)
+![Настройка правила с живой диагностикой](images/rivetwall-editor.png)
 
 #### Настройки
-![Настройки Rivetwall](images/rivetwall-settings.png)
+![Настройки Rivetwall по разделам с поиском](images/rivetwall-settings.png)
+
+#### Доступ для ИИ (MCP)
+![Встроенный MCP-сервер и переключатель режима Read-Write](images/rivetwall-settings-mcp.png)
 
 </details>
 

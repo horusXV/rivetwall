@@ -1450,7 +1450,11 @@ fn main() -> Result<(), String> {
         );
     }
     // ShellExecute may start the elevated child before the original window exits.
-    let mut instance = rivet_windows::desktop::Instance::acquire()?;
+    let mut instance = if skip_uac && file.is_some() {
+        Some(rivet_windows::desktop::Instance::acquire_isolated()?)
+    } else {
+        rivet_windows::desktop::Instance::acquire()?
+    };
     if update_id.is_some() || (restarting && rivet_windows::desktop::elevated()) {
         for _ in 0..200 {
             if instance.is_some() {

@@ -18,20 +18,23 @@
 -------
 
 <p align="center">
-	<img src="images/rivetwall-light.png" alt="Rivetwall Apps view in light theme with per-zone access controls" />
+	<img src="images/rivetwall-apps.png" alt="Rivetwall Apps view with 3-state access control and per-zone permissions" />
 </p>
 
 <details>
-<summary>More screenshots (rules, editor, and settings)</summary>
+<summary>More screenshots (rules, editor, settings, and MCP)</summary>
 
 #### Rules
-![Rivetwall Rules view and selected rule details](images/rivetwall-rules.png)
+![Rivetwall Rules view with user, system, and blocklist tabs](images/rivetwall-rules.png)
 
 #### Rule editor
-![Configuring a scoped rule for an application and endpoint](images/rivetwall-editor.png)
+![Configuring a scoped rule with live diagnostics](images/rivetwall-editor.png)
 
 #### Settings
-![Rivetwall Settings](images/rivetwall-settings.png)
+![Categorized Rivetwall Settings with search](images/rivetwall-settings.png)
+
+#### AI Access (MCP)
+![Built-in MCP server settings with opt-in Read-Write toggle](images/rivetwall-settings-mcp.png)
 
 </details>
 

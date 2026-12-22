@@ -284,6 +284,14 @@ impl Instance {
     pub fn acquire() -> Result<Option<Self>, String> {
         Self::named(w!("Local\\Rivetwall.Desktop.Activate.v1"))
     }
+    pub fn acquire_isolated() -> Result<Self, String> {
+        use windows::Win32::System::Threading::CreateEventW;
+        unsafe {
+            Ok(Self(
+                CreateEventW(None, false, false, PCWSTR::null()).map_err(|e| e.to_string())?,
+            ))
+        }
+    }
     fn named(name: PCWSTR) -> Result<Option<Self>, String> {
         use windows::Win32::{
             Foundation::{ERROR_ALREADY_EXISTS, GetLastError},
