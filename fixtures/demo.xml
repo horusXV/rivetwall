@@ -1,26 +1,13 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <root type="3" version="6">
   <apps>
-    <item path="C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe" is_enabled="true"/>
-    <item path="C:\Windows\System32\curl.exe" is_enabled="true"/>
-    <item path="C:\Windows\System32\mstsc.exe" is_enabled="true"/>
-    <item path="C:\Windows\System32\OpenSSH\ssh.exe" is_enabled="true"/>
-    <item path="C:\Windows\System32\svchost.exe" is_enabled="true"/>
-    <item path="C:\Windows\explorer.exe"/>
-    <item path="C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe"/>
-    <item path="C:\Windows\System32\nslookup.exe"/>
-    <item path="C:\Windows\System32\notepad.exe"/>
-    <item path="C:\Windows\System32\ftp.exe"/>
-    <item path="C:\Windows\System32\PING.EXE"/>
-    <item path="C:\Windows\System32\cmd.exe"/>
+    <item path="C:\Demo\Client.exe" />
+    <item path="C:\Demo\Browser.exe" is_enabled="true" />
   </apps>
   <rules_custom>
-    <item name="RDP к рабочему серверу" apps="C:\Windows\System32\mstsc.exe" rule="192.168.1.10:3389" protocol="6" is_enabled="true"/>
-    <item name="SSH в локальную сеть" apps="C:\Windows\System32\OpenSSH\ssh.exe" rule="192.168.1.0/24:22" protocol="6" is_enabled="true"/>
-    <item name="PowerShell HTTPS" apps="C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe" rule="443" protocol="6" is_enabled="true"/>
-    <item name="Запрет гостевой подсети" rule="192.168.50.0/24" is_block="true" is_enabled="true"/>
-    <item name="Блокировать входящие на порт 80" dir="1" protocol="6" is_block="true" is_enabled="true" rule="80"/>
-    <item name="DNS-запросы nslookup" apps="C:\Windows\System32\nslookup.exe" rule="53" protocol="17"/>
+    <item name="HTTPS к серверу" apps="C:\Demo\Client.exe" rule="192.168.1.10:443" protocol="6" is_enabled="true" />
+    <item name="Запрет гостевой сети" rule="192.168.50.0/24" is_block="true" is_enabled="true" />
+    <item name="Тестовое исключение" apps="C:\Demo\Client.exe" rule="80" />
   </rules_custom>
-  <rules_config/>
+  <rules_config />
 </root>

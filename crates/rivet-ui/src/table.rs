@@ -57,11 +57,11 @@ impl RuleSection {
 
 fn access_label(on: bool, active: usize) -> &'static str {
     if on {
-        "Разрешено"
+        i18n::t("Разрешено", "Allowed")
     } else if active > 0 {
-        "По правилам"
+        i18n::t("По правилам", "By rules")
     } else {
-        "По умолчанию"
+        i18n::t("По умолчанию", "Default")
     }
 }
 
@@ -78,12 +78,24 @@ fn zone_label(zones: &rivet_policy::ZoneAccess, action: Action, on: bool) -> Str
             Wan => "WAN",
         })
         .collect();
-    let prefix = match action {
-        Action::Block => "Запрет: ",
-        Action::Allow if !on && parts.len() == 1 => "Только ",
-        _ => "",
-    };
-    format!("{prefix}{}", parts.join(", "))
+    let joined = parts.join(", ");
+    match action {
+        Action::Block => {
+            if i18n::is_en() {
+                format!("Block: {joined}")
+            } else {
+                format!("Запрет: {joined}")
+            }
+        }
+        Action::Allow if !on && parts.len() == 1 => {
+            if i18n::is_en() {
+                format!("{joined} only")
+            } else {
+                format!("Только {joined}")
+            }
+        }
+        _ => joined,
+    }
 }
 
 fn all_zones_match(zones: &rivet_policy::ZoneAccess, action: Action) -> bool {
@@ -110,10 +122,15 @@ fn access_cell(
                 .items_center()
                 .flex_shrink_0()
                 .child(
-                    status_badge("Заблокировано", p.red, p.red_soft, p.red_border)
-                        .w_full()
-                        .justify_center()
-                        .h(px(22.)),
+                    status_badge(
+                        i18n::t("Заблокировано", "Blocked"),
+                        p.red,
+                        p.red_soft,
+                        p.red_border,
+                    )
+                    .w_full()
+                    .justify_center()
+                    .h(px(22.)),
                 );
         }
         if all_zones_match(zones, Action::Allow) {
@@ -124,10 +141,15 @@ fn access_cell(
                 .items_center()
                 .flex_shrink_0()
                 .child(
-                    status_badge("Все сети", p.green, p.green_soft, p.green_border)
-                        .w_full()
-                        .justify_center()
-                        .h(px(22.)),
+                    status_badge(
+                        i18n::t("Все сети", "All networks"),
+                        p.green,
+                        p.green_soft,
+                        p.green_border,
+                    )
+                    .w_full()
+                    .justify_center()
+                    .h(px(22.)),
                 );
         }
         let mixed = (on || zones.values().any(|a| *a == Action::Allow))
@@ -148,7 +170,7 @@ fn access_cell(
                     .join(", ")
             };
             let allowed = if on {
-                "Все".to_string()
+                i18n::t("Все", "All").to_string()
             } else {
                 names(Action::Allow)
             };
@@ -160,7 +182,11 @@ fn access_cell(
                 .justify_center()
                 .child(status_badge(allowed, p.green, p.green_soft, p.green_border))
                 .child(status_badge(
-                    format!("Нет: {}", names(Action::Block)),
+                    if i18n::is_en() {
+                        format!("No: {}", names(Action::Block))
+                    } else {
+                        format!("Нет: {}", names(Action::Block))
+                    },
                     p.red,
                     p.red_soft,
                     p.red_border,
@@ -182,7 +208,7 @@ fn access_cell(
             .text_size(px(11.));
         if on {
             row = row.child(badge(
-                "Все сети".into(),
+                i18n::t("Все сети", "All networks").into(),
                 p.green,
                 p.green_soft,
                 p.green_border,
@@ -363,8 +389,17 @@ impl Desktop {
         self.folded[usize::from(allowed)] = false;
         self.model.rebuild();
         self.notice = if allowed {
+            if i18n::is_en() {
+                format!("Allowed apps: {} (changed {changed})", indices.len())
+            } else {
+                format!(
+                    "Разрешено приложений: {} (изменено {changed})",
+                    indices.len()
+                )
+            }
+        } else if i18n::is_en() {
             format!(
-                "Разрешено приложений: {} (изменено {changed})",
+                "Revoked access for apps: {} (changed {changed})",
                 indices.len()
             )
         } else {
@@ -389,9 +424,16 @@ impl Desktop {
         let count = indices.len();
         let answer = w.prompt(
             gpui::PromptLevel::Warning,
-            &format!("Удалить выбранные приложения ({count})?"),
-            Some("Выбранные приложения будут удалены из профиля. Связанные правила при необходимости можно поправить отдельно."),
-            &["Удалить", "Отмена"],
+            &if i18n::is_en() {
+                format!("Delete selected apps ({count})?")
+            } else {
+                format!("Удалить выбранные приложения ({count})?")
+            },
+            Some(i18n::t(
+                "Выбранные приложения будут удалены из профиля. Связанные правила при необходимости можно поправить отдельно.",
+                "Selected apps will be removed from the profile. Related rules can be edited separately if needed.",
+            )),
+            &[i18n::t("Удалить", "Delete"), i18n::t("Отмена", "Cancel")],
             cx,
         );
         cx.spawn(async move |this, cx| {
@@ -411,7 +453,11 @@ impl Desktop {
                 if d.current >= d.model.doc.apps.len() {
                     d.current = d.model.doc.apps.len().saturating_sub(1);
                 }
-                d.notice = format!("Удалено приложений: {removed}");
+                d.notice = if i18n::is_en() {
+                    format!("Deleted apps: {removed}")
+                } else {
+                    format!("Удалено приложений: {removed}")
+                };
                 cx.notify();
             });
         })
@@ -476,7 +522,13 @@ impl Desktop {
         self.folded[usize::from(enabled)] = false;
         self.model.rebuild();
         self.notice = if enabled {
-            format!("Включено правил: {} (изменено {changed})", indices.len())
+            if i18n::is_en() {
+                format!("Enabled rules: {} (changed {changed})", indices.len())
+            } else {
+                format!("Включено правил: {} (изменено {changed})", indices.len())
+            }
+        } else if i18n::is_en() {
+            format!("Disabled rules: {} (changed {changed})", indices.len())
         } else {
             format!("Отключено правил: {} (изменено {changed})", indices.len())
         };
@@ -500,16 +552,27 @@ impl Desktop {
             })
             .collect();
         if rule_indices.is_empty() {
-            self.notice = "Системные правила нельзя удалять".into();
+            self.notice = i18n::t(
+                "Системные правила нельзя удалять",
+                "System rules cannot be deleted",
+            )
+            .into();
             cx.notify();
             return;
         }
         let count = rule_indices.len();
         let answer = w.prompt(
             gpui::PromptLevel::Warning,
-            &format!("Удалить выбранные правила ({count})?"),
-            Some("Выбранные правила будут удалены из профиля. Изменение можно отменить до сохранения."),
-            &["Удалить", "Отмена"],
+            &if i18n::is_en() {
+                format!("Delete selected rules ({count})?")
+            } else {
+                format!("Удалить выбранные правила ({count})?")
+            },
+            Some(i18n::t(
+                "Выбранные правила будут удалены из профиля. Изменение можно отменить до сохранения.",
+                "Selected rules will be removed from the profile. You can undo this change before saving.",
+            )),
+            &[i18n::t("Удалить", "Delete"), i18n::t("Отмена", "Cancel")],
             cx,
         );
         cx.spawn(async move |this, cx| {
@@ -527,7 +590,11 @@ impl Desktop {
                 d.selected_rule = None;
                 d.selection_anchor = None;
                 d.drag_selecting = false;
-                d.notice = format!("Удалено правил: {removed}");
+                d.notice = if i18n::is_en() {
+                    format!("Deleted rules: {removed}")
+                } else {
+                    format!("Удалено правил: {removed}")
+                };
                 cx.notify();
             });
         })
@@ -546,7 +613,7 @@ impl Desktop {
             };
             self.selected_rule = Some(i);
             self.model.rebuild();
-            self.notice = "Действие правила изменено".into();
+            self.notice = i18n::t("Действие правила изменено", "Rule action changed").into();
         }
     }
 
@@ -707,10 +774,10 @@ impl Desktop {
             Row::Group(on, count) => {
                 let idx = usize::from(on);
                 let label = match (apps, on) {
-                    (true, true) => "Разрешены",
-                    (true, false) => "Без общего разрешения",
-                    (false, true) => "Активные правила",
-                    (false, false) => "Отключённые правила",
+                    (true, true) => i18n::t("Разрешены", "Allowed"),
+                    (true, false) => i18n::t("Без общего разрешения", "No global allow"),
+                    (false, true) => i18n::t("Активные правила", "Active rules"),
+                    (false, false) => i18n::t("Отключённые правила", "Disabled rules"),
                 };
                 return line
                     .id(("group", idx))
@@ -900,9 +967,9 @@ impl Desktop {
                 .collect::<Vec<_>>()
                 .join("; ");
             let direction = match r.direction {
-                Direction::Out => "Исх.",
-                Direction::In => "Вход.",
-                Direction::Both => "Оба",
+                Direction::Out => i18n::t("Исх.", "Out"),
+                Direction::In => i18n::t("Вход.", "In"),
+                Direction::Both => i18n::t("Оба", "Both"),
             };
             let endpoints = if r.local.is_empty() {
                 endpoints
@@ -913,7 +980,11 @@ impl Desktop {
                     .map(|e| e.input())
                     .collect::<Vec<_>>()
                     .join("; ");
-                format!("{endpoints} · лок. {local}")
+                if i18n::is_en() {
+                    format!("{endpoints} · local {local}")
+                } else {
+                    format!("{endpoints} · лок. {local}")
+                }
             };
             let proto = match r.protocol {
                 Some(1) => "ICMP",
@@ -921,22 +992,32 @@ impl Desktop {
                 Some(6) => "TCP",
                 Some(17) => "UDP",
                 Some(58) => "ICMPv6",
-                _ => "Любой",
+                _ => i18n::t("Любой", "Any"),
             };
             let action_el = if !on {
                 count_pill(
                     if allow {
-                        "Разрешить"
+                        i18n::t("Разрешить", "Allow")
                     } else {
-                        "Блокировать"
+                        i18n::t("Блокировать", "Block")
                     },
                     p.text_muted,
                     p.surface_alt,
                 )
             } else if allow {
-                status_badge("Разрешить", p.green, p.green_soft, p.green_border)
+                status_badge(
+                    i18n::t("Разрешить", "Allow"),
+                    p.green,
+                    p.green_soft,
+                    p.green_border,
+                )
             } else {
-                status_badge("Блокировать", p.red, p.red_soft, p.red_border)
+                status_badge(
+                    i18n::t("Блокировать", "Block"),
+                    p.red,
+                    p.red_soft,
+                    p.red_border,
+                )
             };
             let iface_suffix = r
                 .interface_luid
@@ -966,9 +1047,15 @@ impl Desktop {
                                     .child(format!(
                                         "{} · {proto} · {direction} · {endpoints}{iface_suffix}",
                                         match r.apps.as_slice() {
-                                            [] => "Все приложения".into(),
+                                            [] => i18n::t("Все приложения", "All apps").into(),
                                             [app] => basename(app).to_owned(),
-                                            many => format!("{} прил.", many.len()),
+                                            many => {
+                                                if i18n::is_en() {
+                                                    format!("{} apps", many.len())
+                                                } else {
+                                                    format!("{} прил.", many.len())
+                                                }
+                                            }
                                         }
                                     )),
                             )
@@ -1153,7 +1240,7 @@ impl Desktop {
                             div()
                                 .text_size(px(11.))
                                 .text_color(rgb(p.text_muted))
-                                .child("Правило"),
+                                .child(i18n::t("Правило", "Rule")),
                         )
                         .child(
                             btn_ghost("close-inspector", "×", None, p)
@@ -1235,16 +1322,33 @@ impl Desktop {
                 let sig_row = if let Some(name) = signer {
                     status_badge(name.clone(), p.green, p.green_soft, p.green_border)
                 } else if fid.signed {
-                    status_badge("Подписано", p.green, p.green_soft, p.green_border)
+                    status_badge(
+                        i18n::t("Подписано", "Signed"),
+                        p.green,
+                        p.green_soft,
+                        p.green_border,
+                    )
                 } else {
-                    count_pill("Без подписи", p.text_muted, p.surface)
+                    count_pill(i18n::t("Без подписи", "Unsigned"), p.text_muted, p.surface)
                 };
                 let size_str = if fid.size_bytes >= 1024 * 1024 {
-                    format!("{:.1} МБ", fid.size_bytes as f64 / (1024.0 * 1024.0))
+                    if i18n::is_en() {
+                        format!("{:.1} MB", fid.size_bytes as f64 / (1024.0 * 1024.0))
+                    } else {
+                        format!("{:.1} МБ", fid.size_bytes as f64 / (1024.0 * 1024.0))
+                    }
                 } else if fid.size_bytes >= 1024 {
-                    format!("{} КБ", fid.size_bytes / 1024)
+                    if i18n::is_en() {
+                        format!("{} KB", fid.size_bytes / 1024)
+                    } else {
+                        format!("{} КБ", fid.size_bytes / 1024)
+                    }
                 } else if fid.exists {
-                    format!("{} Б", fid.size_bytes)
+                    if i18n::is_en() {
+                        format!("{} B", fid.size_bytes)
+                    } else {
+                        format!("{} Б", fid.size_bytes)
+                    }
                 } else {
                     "—".into()
                 };
@@ -1279,7 +1383,8 @@ impl Desktop {
                                     cx.write_to_clipboard(gpui::ClipboardItem::new_string(
                                         hex.clone(),
                                     ));
-                                    d.notice = "SHA-256 скопирован".into();
+                                    d.notice =
+                                        i18n::t("SHA-256 скопирован", "SHA-256 copied").into();
                                     cx.notify();
                                 })),
                         )
@@ -1290,7 +1395,13 @@ impl Desktop {
                             .clone()
                             .unwrap_or_else(|| par.parent_name.clone());
                         let label = if par.parent_path.is_some() {
-                            format!("Родитель: {} (PID {})", par.parent_name, par.parent_pid)
+                            if i18n::is_en() {
+                                format!("Parent: {} (PID {})", par.parent_name, par.parent_pid)
+                            } else {
+                                format!("Родитель: {} (PID {})", par.parent_name, par.parent_pid)
+                            }
+                        } else if i18n::is_en() {
+                            format!("Parent: {}", par.parent_name)
                         } else {
                             format!("Родитель: {}", par.parent_name)
                         };
@@ -1307,7 +1418,11 @@ impl Desktop {
                                     cx.write_to_clipboard(gpui::ClipboardItem::new_string(
                                         copy_parent.clone(),
                                     ));
-                                    d.notice = "Данные родительского процесса скопированы".into();
+                                    d.notice = i18n::t(
+                                        "Данные родительского процесса скопированы",
+                                        "Parent process info copied",
+                                    )
+                                    .into();
                                     cx.notify();
                                 })),
                         )
@@ -1317,7 +1432,10 @@ impl Desktop {
                     div()
                         .text_size(px(11.5))
                         .text_color(rgb(p.text_muted))
-                        .child("Проверка подписи и SHA-256…"),
+                        .child(i18n::t(
+                            "Проверка подписи и SHA-256…",
+                            "Checking signature & SHA-256…",
+                        )),
                 );
             }
             meta_card = meta_card.child(
@@ -1333,7 +1451,11 @@ impl Desktop {
                             .id("insp-jump-conns")
                             .cursor_pointer()
                             .child(count_pill(
-                                format!("Соед.: {live_conns}"),
+                                if i18n::is_en() {
+                                    format!("Conn: {live_conns}")
+                                } else {
+                                    format!("Соед.: {live_conns}")
+                                },
                                 if live_conns > 0 {
                                     p.accent
                                 } else {
@@ -1359,7 +1481,11 @@ impl Desktop {
                             .id("insp-jump-logs")
                             .cursor_pointer()
                             .child(count_pill(
-                                format!("Блок.: {session_blocks}"),
+                                if i18n::is_en() {
+                                    format!("Blocked: {session_blocks}")
+                                } else {
+                                    format!("Блок.: {session_blocks}")
+                                },
                                 if session_blocks > 0 {
                                     p.red
                                 } else {
@@ -1431,13 +1557,11 @@ impl Desktop {
                                                 p.amber
                                             }))
                                             .child(if exists {
-                                                "Файл на диске"
+                                                i18n::t("Файл на диске", "File on disk")
+                                            } else if missing {
+                                                i18n::t("Файл не найден", "File not found")
                                             } else {
-                                                if missing {
-                                                    "Файл не найден"
-                                                } else {
-                                                    "Файл недоступен"
-                                                }
+                                                i18n::t("Файл недоступен", "File unavailable")
                                             }),
                                     ),
                             )
@@ -1470,24 +1594,33 @@ impl Desktop {
                                     .justify_end()
                                     .gap_1()
                                     .child(
-                                        btn_ghost("copy-path", "Копировать", Some(I::Copy), p)
-                                            .h(px(24.))
-                                            .px_1()
-                                            .on_click(cx.listener(move |d, _, _, cx| {
+                                        btn_ghost(
+                                            "copy-path",
+                                            i18n::t("Копировать", "Copy"),
+                                            Some(I::Copy),
+                                            p,
+                                        )
+                                        .h(px(24.))
+                                        .px_1()
+                                        .on_click(
+                                            cx.listener(move |d, _, _, cx| {
                                                 cx.write_to_clipboard(
                                                     gpui::ClipboardItem::new_string(
                                                         copy_path.clone(),
                                                     ),
                                                 );
-                                                d.notice = "Путь скопирован".into();
+                                                d.notice =
+                                                    i18n::t("Путь скопирован", "Path copied")
+                                                        .into();
                                                 cx.notify()
-                                            })),
+                                            }),
+                                        ),
                                     )
                                     .when(exists, |v| {
                                         v.child(
                                             btn_ghost(
                                                 "open-dir",
-                                                "В папке",
+                                                i18n::t("В папке", "Open folder"),
                                                 Some(I::FolderOpen),
                                                 p,
                                             )
@@ -1523,14 +1656,26 @@ impl Desktop {
                             .bg(rgb(p.segment_bg));
                         for (idx, (label, active, fg, bg, brd)) in [
                             (
-                                "Разрешить",
+                                i18n::t("Разрешить", "Allow"),
                                 is_all_allowed,
                                 p.green,
                                 p.green_soft,
                                 p.green_border,
                             ),
-                            ("Авто", is_default, p.text, p.surface, p.border_strong),
-                            ("Запретить", is_all_blocked, p.red, p.red_soft, p.red_border),
+                            (
+                                i18n::t("Авто", "Auto"),
+                                is_default,
+                                p.text,
+                                p.surface,
+                                p.border_strong,
+                            ),
+                            (
+                                i18n::t("Запретить", "Block"),
+                                is_all_blocked,
+                                p.red,
+                                p.red_soft,
+                                p.red_border,
+                            ),
                         ]
                         .into_iter()
                         .enumerate()
@@ -1574,8 +1719,11 @@ impl Desktop {
                                             _ => {
                                                 this.model.block_app_all(i);
                                                 this.current = i;
-                                                this.notice =
-                                                    "Доступ приложения заблокирован".into();
+                                                this.notice = i18n::t(
+                                                    "Доступ приложения заблокирован",
+                                                    "App access blocked",
+                                                )
+                                                .into();
                                             }
                                         }
                                         cx.notify()
@@ -1593,7 +1741,7 @@ impl Desktop {
                                 div()
                                     .text_size(px(11.))
                                     .text_color(rgb(p.text_muted))
-                                    .child("Общий доступ"),
+                                    .child(i18n::t("Общий доступ", "General access")),
                             )
                             .child(mode_seg)
                     })
@@ -1601,7 +1749,7 @@ impl Desktop {
                         use rivet_policy::zone::NetworkZone;
                         let mut zone_btns = div().flex().flex_col().gap_1();
                         for (zi, (label, zone)) in [
-                            ("Интернет", NetworkZone::Wan),
+                            (i18n::t("Интернет", "Internet"), NetworkZone::Wan),
                             ("LAN", NetworkZone::Lan),
                             ("Link-Local", NetworkZone::LinkLocal),
                             ("Localhost", NetworkZone::Loopback),
@@ -1625,15 +1773,27 @@ impl Desktop {
                                     .child(label),
                             );
                             for (choice, (value, caption, fg, bg, border)) in [
-                                (None, "Авто", p.text_secondary, p.surface, p.border_strong),
+                                (
+                                    None,
+                                    i18n::t("Авто", "Auto"),
+                                    p.text_secondary,
+                                    p.surface,
+                                    p.border_strong,
+                                ),
                                 (
                                     Some(Action::Allow),
-                                    "Да",
+                                    i18n::t("Да", "Yes"),
                                     p.green,
                                     p.green_soft,
                                     p.green_border,
                                 ),
-                                (Some(Action::Block), "Нет", p.red, p.red_soft, p.red_border),
+                                (
+                                    Some(Action::Block),
+                                    i18n::t("Нет", "No"),
+                                    p.red,
+                                    p.red_soft,
+                                    p.red_border,
+                                ),
                             ]
                             .into_iter()
                             .enumerate()
@@ -1701,14 +1861,17 @@ impl Desktop {
                                 div()
                                     .text_size(px(11.))
                                     .text_color(rgb(p.text_muted))
-                                    .child("Доступ по зонам"),
+                                    .child(i18n::t("Доступ по зонам", "Per-zone access")),
                             )
                             .child(zone_btns)
                             .child(
                                 div()
                                     .text_size(px(11.))
                                     .text_color(rgb(p.text_muted))
-                                    .child("Авто — использовать общие настройки"),
+                                    .child(i18n::t(
+                                        "Авто — использовать общие настройки",
+                                        "Auto — use general settings",
+                                    )),
                             )
                     })
                     .child(
@@ -1716,8 +1879,16 @@ impl Desktop {
                             .small()
                             .label(
                                 self.timer_for(path)
-                                    .map(|g| format!("Доступ · {} ▾", g.label()))
-                                    .unwrap_or_else(|| "Временный доступ ▾".into()),
+                                    .map(|g| {
+                                        if i18n::is_en() {
+                                            format!("Access · {} ▾", g.label())
+                                        } else {
+                                            format!("Доступ · {} ▾", g.label())
+                                        }
+                                    })
+                                    .unwrap_or_else(|| {
+                                        i18n::t("Временный доступ ▾", "Temporary access ▾").into()
+                                    }),
                             )
                             .dropdown_menu(move |mut menu, _, cx| {
                                 if owner
@@ -1727,16 +1898,16 @@ impl Desktop {
                                     let file = timed.clone();
                                     return menu.item(menus::command(
                                         &owner,
-                                        "Отменить таймер",
+                                        i18n::t("Отменить таймер", "Cancel timer"),
                                         I::Ban,
                                         move |d, _, cx| d.change_timer(&file, None, cx),
                                     ));
                                 }
                                 for (label, min) in [
-                                    ("На 5 минут", 5),
-                                    ("На 15 минут", 15),
-                                    ("На 30 минут", 30),
-                                    ("До выхода процессов", 0),
+                                    (i18n::t("На 5 минут", "For 5 minutes"), 5),
+                                    (i18n::t("На 15 минут", "For 15 minutes"), 15),
+                                    (i18n::t("На 30 минут", "For 30 minutes"), 30),
+                                    (i18n::t("До выхода процессов", "Until process exits"), 0),
                                 ] {
                                     let file = timed.clone();
                                     menu = menu.item(menus::command(
@@ -1755,18 +1926,29 @@ impl Desktop {
                             .flex_col()
                             .gap_1p5()
                             .child(
-                                btn_primary("insp-new-rule", "Создать правило", Some(I::Plus), p)
-                                    .w_full()
-                                    .on_click(cx.listener(move |this, _, w, cx| {
+                                btn_primary(
+                                    "insp-new-rule",
+                                    i18n::t("Создать правило", "Create rule"),
+                                    Some(I::Plus),
+                                    p,
+                                )
+                                .w_full()
+                                .on_click(cx.listener(
+                                    move |this, _, w, cx| {
                                         this.current = i;
                                         this.edit(false, w, cx)
-                                    })),
+                                    },
+                                )),
                             )
                             .when(total > 0, |v| {
                                 v.child(
                                     btn_soft(
                                         "insp-rules",
-                                        format!("Правила ({active}/{total})"),
+                                        if i18n::is_en() {
+                                            format!("Rules ({active}/{total})")
+                                        } else {
+                                            format!("Правила ({active}/{total})")
+                                        },
                                         Some(I::ListChecks),
                                         p,
                                     )
@@ -1779,11 +1961,16 @@ impl Desktop {
                                 )
                             })
                             .child(
-                                btn_soft("insp-check", "Проверить соединение", Some(I::Network), p)
-                                    .w_full()
-                                    .on_click(
-                                        cx.listener(move |this, _, w, cx| this.check_app(i, w, cx)),
-                                    ),
+                                btn_soft(
+                                    "insp-check",
+                                    i18n::t("Проверить соединение", "Test connection"),
+                                    Some(I::Network),
+                                    p,
+                                )
+                                .w_full()
+                                .on_click(
+                                    cx.listener(move |this, _, w, cx| this.check_app(i, w, cx)),
+                                ),
                             ),
                     )
                     .child(
@@ -1799,7 +1986,7 @@ impl Desktop {
                                     .text_size(px(11.5))
                                     .font_weight(FontWeight::SEMIBOLD)
                                     .text_color(rgb(p.text_muted))
-                                    .child("Быстрые пресеты"),
+                                    .child(i18n::t("Быстрые пресеты", "Quick presets")),
                             )
                             .child(
                                 div()
@@ -1826,15 +2013,15 @@ impl Desktop {
                                         }),
                                     ))
                                     .child(
-                                        btn_soft("pre-block", "Блок", None, p).flex_1().on_click(
-                                            cx.listener(move |this, _, _, cx| {
+                                        btn_soft("pre-block", i18n::t("Блок", "Block"), None, p)
+                                            .flex_1()
+                                            .on_click(cx.listener(move |this, _, _, cx| {
                                                 this.apply_app_preset(
                                                     i,
                                                     rivet_policy::AppPreset::BlockAll,
                                                 );
                                                 cx.notify()
-                                            }),
-                                        ),
+                                            })),
                                     ),
                             ),
                     )
@@ -1845,44 +2032,66 @@ impl Desktop {
                             .gap_1p5()
                             .when(exists, |v| {
                                 v.child(
-                                    btn_ghost("insp-sig", "Подпись", Some(I::Shield), p)
-                                        .flex_1()
-                                        .on_click(cx.listener(move |this, _, _, cx| {
+                                    btn_ghost(
+                                        "insp-sig",
+                                        i18n::t("Подпись", "Signature"),
+                                        Some(I::Shield),
+                                        p,
+                                    )
+                                    .flex_1()
+                                    .on_click(cx.listener(
+                                        move |this, _, _, cx| {
                                             let info = rivet_windows::identity::inspect_file(
                                                 std::path::Path::new(&hash_path),
                                             );
                                             let sig = if info.signed {
-                                                "Подпись валидна"
+                                                i18n::t("Подпись валидна", "Valid signature")
                                             } else {
-                                                "Без подписи"
+                                                i18n::t("Без подписи", "Unsigned")
                                             };
                                             if let Some(hex) = info.sha256 {
                                                 cx.write_to_clipboard(
                                                     gpui::ClipboardItem::new_string(hex),
                                                 );
-                                                this.notice = format!("{sig} · SHA-256 скопирован");
+                                                this.notice = if i18n::is_en() {
+                                                    format!("{sig} · SHA-256 copied")
+                                                } else {
+                                                    format!("{sig} · SHA-256 скопирован")
+                                                };
                                             } else {
                                                 this.notice = sig.into();
                                             }
                                             cx.notify()
-                                        })),
+                                        },
+                                    )),
                                 )
                             })
                             .child(
-                                btn_danger("insp-remove", "Удалить", Some(I::Trash), p)
-                                    .flex_1()
-                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                btn_danger(
+                                    "insp-remove",
+                                    i18n::t("Удалить", "Delete"),
+                                    Some(I::Trash),
+                                    p,
+                                )
+                                .flex_1()
+                                .on_click(cx.listener(
+                                    move |this, _, _, cx| {
                                         match this.model.remove_app(i) {
                                             Ok(r) => {
                                                 this.current = this.current.min(
                                                     this.model.doc.apps.len().saturating_sub(1),
                                                 );
-                                                this.notice = format!("Удалено: {}", basename(&r));
+                                                this.notice = if i18n::is_en() {
+                                                    format!("Deleted: {}", basename(&r))
+                                                } else {
+                                                    format!("Удалено: {}", basename(&r))
+                                                };
                                             }
                                             Err(e) => this.notice = e,
                                         }
                                         cx.notify()
-                                    })),
+                                    },
+                                )),
                             ),
                     )
                     .into_any_element(),
@@ -1901,7 +2110,7 @@ impl Desktop {
             .collect::<Vec<_>>()
             .join("; ");
         let scope = if r.apps.is_empty() {
-            "Все приложения".into()
+            i18n::t("Все приложения", "All apps").into()
         } else {
             r.apps
                 .iter()
@@ -1925,9 +2134,19 @@ impl Desktop {
                                 .child(r.name.clone()),
                         )
                         .child(if allow {
-                            status_badge("Разрешить", p.green, p.green_soft, p.green_border)
+                            status_badge(
+                                i18n::t("Разрешить", "Allow"),
+                                p.green,
+                                p.green_soft,
+                                p.green_border,
+                            )
                         } else {
-                            status_badge("Блокировать", p.red, p.red_soft, p.red_border)
+                            status_badge(
+                                i18n::t("Блокировать", "Block"),
+                                p.red,
+                                p.red_soft,
+                                p.red_border,
+                            )
                         }),
                 )
                 .child(
@@ -1942,7 +2161,11 @@ impl Desktop {
                             div()
                                 .text_size(px(11.5))
                                 .text_color(rgb(p.text_muted))
-                                .child(format!("Область: {scope}")),
+                                .child(if i18n::is_en() {
+                                    format!("Scope: {scope}")
+                                } else {
+                                    format!("Область: {scope}")
+                                }),
                         )
                         .child(
                             div()
@@ -1952,12 +2175,13 @@ impl Desktop {
                                 .child(target),
                         )
                         .when_some(r.interface_luid, |v, luid| {
-                            v.child(
-                                div()
-                                    .text_size(px(11.5))
-                                    .text_color(rgb(p.accent))
-                                    .child(format!("Интерфейс: {}", self.interface_label(luid))),
-                            )
+                            v.child(div().text_size(px(11.5)).text_color(rgb(p.accent)).child(
+                                if i18n::is_en() {
+                                    format!("Interface: {}", self.interface_label(luid))
+                                } else {
+                                    format!("Интерфейс: {}", self.interface_label(luid))
+                                },
+                            ))
                         })
                         .when(!r.comment.is_empty(), |v| {
                             v.child(
@@ -2012,7 +2236,7 @@ impl Desktop {
                                 .text_size(px(12.5))
                                 .font_weight(FontWeight::MEDIUM)
                                 .text_color(rgb(p.text))
-                                .child("Правило активно"),
+                                .child(i18n::t("Правило активно", "Rule enabled")),
                         )
                         .child(toggle_switch("insp-rule-sw", on, p).on_click(cx.listener(
                             move |this, _, _, cx| {
@@ -2029,7 +2253,7 @@ impl Desktop {
                         .child(
                             btn_primary(
                                 "insp-edit-rule",
-                                "Изменить правило",
+                                i18n::t("Изменить правило", "Edit rule"),
                                 Some(I::SlidersHorizontal),
                                 p,
                             )
@@ -2042,21 +2266,27 @@ impl Desktop {
                             )),
                         )
                         .child(
-                            btn_soft("insp-dup-rule", "Дублировать", Some(I::Copy), p)
-                                .w_full()
-                                .on_click(
-                                    cx.listener(move |this, _, w, cx| this.duplicate(i, w, cx)),
-                                ),
+                            btn_soft(
+                                "insp-dup-rule",
+                                i18n::t("Дублировать", "Duplicate"),
+                                Some(I::Copy),
+                                p,
+                            )
+                            .w_full()
+                            .on_click(cx.listener(move |this, _, w, cx| this.duplicate(i, w, cx))),
                         ),
                 )
                 .child(div().flex_1())
                 .when(!(r.is_system && r.blocklist.is_none()), |v| {
                     v.child(
-                        btn_danger("insp-del-rule", "Удалить правило", Some(I::Trash), p)
-                            .w_full()
-                            .on_click(
-                                cx.listener(move |this, _, w, cx| this.confirm_delete(i, w, cx)),
-                            ),
+                        btn_danger(
+                            "insp-del-rule",
+                            i18n::t("Удалить правило", "Delete rule"),
+                            Some(I::Trash),
+                            p,
+                        )
+                        .w_full()
+                        .on_click(cx.listener(move |this, _, w, cx| this.confirm_delete(i, w, cx))),
                     )
                 })
                 .into_any_element(),
@@ -2086,9 +2316,9 @@ impl Desktop {
             .border_b_1()
             .border_color(rgb(p.border));
         for (idx, (section, label)) in [
-            (RuleSection::User, "Пользовательские"),
-            (RuleSection::System, "Системные"),
-            (RuleSection::Blocklists, "Блоклисты"),
+            (RuleSection::User, i18n::t("Пользовательские", "User")),
+            (RuleSection::System, i18n::t("Системные", "System")),
+            (RuleSection::Blocklists, i18n::t("Блоклисты", "Blocklists")),
         ]
         .into_iter()
         .enumerate()
@@ -2158,13 +2388,19 @@ impl Desktop {
             .text_size(px(13.))
             .text_color(rgb(p.text));
         pane=pane.child(div().text_size(px(12.)).text_color(rgb(p.text_secondary)).pb_2()
-            .child("Списки блокируют исходящий TCP для всех приложений. Диапазоны пересекаются, поэтому другой включённый список может по-прежнему блокировать адрес."));
+            .child(i18n::t(
+                "Списки блокируют исходящий TCP для всех приложений. Диапазоны пересекаются, поэтому другой включённый список может по-прежнему блокировать адрес.",
+                "Blocklists block outbound TCP for all apps. Ranges overlap, so another enabled list may still block an address.",
+            )));
         let mut any = false;
         for (idx, cat) in Category::ALL.into_iter().enumerate() {
             let title = match cat {
-                Category::Spyware => "Телеметрия и отчёты об ошибках",
-                Category::WindowsUpdate => "Обновления Windows",
-                Category::Extra => "Реклама и отслеживание",
+                Category::Spyware => i18n::t(
+                    "Телеметрия и отчёты об ошибках",
+                    "Telemetry & error reporting",
+                ),
+                Category::WindowsUpdate => i18n::t("Обновления Windows", "Windows Update"),
+                Category::Extra => i18n::t("Реклама и отслеживание", "Ads & tracking"),
             };
             let cidrs = rivet_policy::blocklist_rules(cat, Action::Block)
                 .into_iter()
@@ -2186,8 +2422,8 @@ impl Desktop {
                 .p(px(3.))
                 .bg(rgb(p.segment_bg));
             for (id, next, label) in [
-                ("list-off", Mode::Disabled, "Выкл."),
-                ("list-block", Mode::Block, "Блокировать"),
+                ("list-off", Mode::Disabled, i18n::t("Выкл.", "Off")),
+                ("list-block", Mode::Block, i18n::t("Блокировать", "Block")),
             ] {
                 let selected = mode == next;
                 let colors = if next == Mode::Block {
@@ -2214,10 +2450,25 @@ impl Desktop {
                 .child(div().flex().items_center().justify_between().gap_3().child(div().flex().items_center().gap_2()
                     .font_weight(FontWeight::SEMIBOLD).child(dot(match mode{Mode::Block=>p.red,Mode::Disabled=>p.text_muted,_=>p.amber})).child(title)).child(choices))
                 .when(matches!(mode,Mode::Allow|Mode::Mixed),|row|row.child(div().text_color(rgb(p.amber)).text_size(px(12.))
-                    .child(if mode==Mode::Allow{"В старом профиле эти адреса разрешены. Выберите «Выкл.», чтобы убрать разрешение."}else{"Применена часть списка или разные действия. Выберите режим для всего списка."})))
+                    .child(if mode==Mode::Allow{
+                        i18n::t(
+                            "В старом профиле эти адреса разрешены. Выберите «Выкл.», чтобы убрать разрешение.",
+                            "These addresses are allowed in an older profile. Select \"Off\" to remove the allow rule.",
+                        )
+                    }else{
+                        i18n::t(
+                            "Применена часть списка или разные действия. Выберите режим для всего списка.",
+                            "Only part of the list is applied or actions differ. Choose a mode for the entire list.",
+                        )
+                    })))
                 .child(div().font_family("Consolas").text_size(px(12.)).text_color(rgb(p.text_secondary)).child(cidrs)));
         }
-        pane.when(!any, |v| v.child("Нет списков по текущему запросу"))
+        pane.when(!any, |v| {
+            v.child(i18n::t(
+                "Нет списков по текущему запросу",
+                "No blocklists match the current query",
+            ))
+        })
     }
 
     pub(super) fn table(
@@ -2252,12 +2503,15 @@ impl Desktop {
             .bg(rgb(p.segment_bg));
         if apps {
             for (idx, (f, label)) in [
-                (AppFilter::All, "Все"),
-                (AppFilter::Allowed, "Разрешены"),
-                (AppFilter::BlockedZones, "Запреты зон"),
-                (AppFilter::ByRules, "По правилам"),
-                (AppFilter::Default, "По умолчанию"),
-                (AppFilter::Missing, "Нет файла"),
+                (AppFilter::All, i18n::t("Все", "All")),
+                (AppFilter::Allowed, i18n::t("Разрешены", "Allowed")),
+                (
+                    AppFilter::BlockedZones,
+                    i18n::t("Запреты зон", "Blocked zones"),
+                ),
+                (AppFilter::ByRules, i18n::t("По правилам", "By rules")),
+                (AppFilter::Default, i18n::t("По умолчанию", "Default")),
+                (AppFilter::Missing, i18n::t("Нет файла", "Missing file")),
             ]
             .into_iter()
             .enumerate()
@@ -2273,11 +2527,11 @@ impl Desktop {
             }
         } else {
             for (idx, (f, label)) in [
-                (RuleFilter::All, "Все"),
-                (RuleFilter::Enabled, "Активные"),
-                (RuleFilter::Disabled, "Отключённые"),
-                (RuleFilter::Allow, "Разрешения"),
-                (RuleFilter::Block, "Запреты"),
+                (RuleFilter::All, i18n::t("Все", "All")),
+                (RuleFilter::Enabled, i18n::t("Активные", "Active")),
+                (RuleFilter::Disabled, i18n::t("Отключённые", "Disabled")),
+                (RuleFilter::Allow, i18n::t("Разрешения", "Allow")),
+                (RuleFilter::Block, i18n::t("Запреты", "Block")),
             ]
             .into_iter()
             .enumerate()
@@ -2317,7 +2571,11 @@ impl Desktop {
                 bar.child(
                     btn_soft(
                         "purge-unused-apps",
-                        format!("Очистить ({missing_n})"),
+                        if i18n::is_en() {
+                            format!("Clean up ({missing_n})")
+                        } else {
+                            format!("Очистить ({missing_n})")
+                        },
                         Some(I::Trash),
                         p,
                     )
@@ -2328,7 +2586,11 @@ impl Desktop {
                         this.current = this
                             .current
                             .min(this.model.doc.apps.len().saturating_sub(1));
-                        this.notice = format!("Удалено неиспользуемых приложений: {n}");
+                        this.notice = if i18n::is_en() {
+                            format!("Removed unused apps: {n}")
+                        } else {
+                            format!("Удалено неиспользуемых приложений: {n}")
+                        };
                         cx.notify();
                     })),
                 )
@@ -2338,11 +2600,11 @@ impl Desktop {
                     btn_ghost(
                         "sort-btn",
                         if apps && self.newest {
-                            "Сначала новые"
+                            i18n::t("Сначала новые", "Newest first")
                         } else if self.reverse {
-                            "Я → А"
+                            i18n::t("Я → А", "Z → A")
                         } else {
-                            "А → Я"
+                            i18n::t("А → Я", "A → Z")
                         },
                         Some(I::ArrowDownUp),
                         p,
@@ -2363,9 +2625,9 @@ impl Desktop {
                     btn_ghost(
                         "fold-btn",
                         if all_folded {
-                            "Развернуть"
+                            i18n::t("Развернуть", "Expand")
                         } else {
-                            "Свернуть"
+                            i18n::t("Свернуть", "Collapse")
                         },
                         Some(if all_folded {
                             I::ChevronsUpDown
@@ -2389,9 +2651,9 @@ impl Desktop {
                 Button::new(if apps { "apps-cols" } else { "rules-cols" })
                     .small()
                     .label(if narrow {
-                        "Вид ▾"
+                        i18n::t("Вид ▾", "View ▾")
                     } else {
-                        "Столбцы ▾"
+                        i18n::t("Столбцы ▾", "Columns ▾")
                     })
                     .dropdown_menu(move |menu, _, _| {
                         let check = |on: bool, name: &str| {
@@ -2405,7 +2667,7 @@ impl Desktop {
                             let menu = menu
                                 .item(menus::command(
                                     &cols_owner,
-                                    "По имени · А → Я",
+                                    i18n::t("По имени · А → Я", "By name · A → Z"),
                                     I::ArrowDownUp,
                                     |d, _, _| {
                                         d.reverse = false;
@@ -2414,7 +2676,7 @@ impl Desktop {
                                 ))
                                 .item(menus::command(
                                     &cols_owner,
-                                    "По имени · Я → А",
+                                    i18n::t("По имени · Я → А", "By name · Z → A"),
                                     I::ArrowDownUp,
                                     |d, _, _| {
                                         d.reverse = true;
@@ -2423,13 +2685,17 @@ impl Desktop {
                                 ));
                             let menu = if apps {
                                 let purge_label = if missing_n > 0 {
-                                    format!("Удалить отсутствующие ({missing_n})")
+                                    if i18n::is_en() {
+                                        format!("Remove missing ({missing_n})")
+                                    } else {
+                                        format!("Удалить отсутствующие ({missing_n})")
+                                    }
                                 } else {
-                                    "Удалить отсутствующие".into()
+                                    i18n::t("Удалить отсутствующие", "Remove missing").into()
                                 };
                                 menu.item(menus::command(
                                     &cols_owner,
-                                    "Сначала новые",
+                                    i18n::t("Сначала новые", "Newest first"),
                                     I::FileClock,
                                     |d, _, _| {
                                         d.reverse = false;
@@ -2447,9 +2713,17 @@ impl Desktop {
                                         d.current =
                                             d.current.min(d.model.doc.apps.len().saturating_sub(1));
                                         d.notice = if n > 0 {
-                                            format!("Удалено неиспользуемых приложений: {n}")
+                                            if i18n::is_en() {
+                                                format!("Removed unused apps: {n}")
+                                            } else {
+                                                format!("Удалено неиспользуемых приложений: {n}")
+                                            }
                                         } else {
-                                            "Неиспользуемых приложений не найдено".into()
+                                            i18n::t(
+                                                "Неиспользуемых приложений не найдено",
+                                                "No unused apps found",
+                                            )
+                                            .into()
                                         };
                                     },
                                 ))
@@ -2459,9 +2733,9 @@ impl Desktop {
                             menu.item(menus::command(
                                 &cols_owner,
                                 if all_folded {
-                                    "Развернуть группы"
+                                    i18n::t("Развернуть группы", "Expand groups")
                                 } else {
-                                    "Свернуть группы"
+                                    i18n::t("Свернуть группы", "Collapse groups")
                                 },
                                 I::ChevronsDownUp,
                                 move |d, _, _| d.folded = [!all_folded; 2],
@@ -2473,7 +2747,7 @@ impl Desktop {
                         if apps {
                             menu.item(menus::command(
                                 &cols_owner,
-                                check(!compact_paths, "Путь к файлу"),
+                                check(!compact_paths, i18n::t("Путь к файлу", "File path")),
                                 I::FolderOpen,
                                 |d, _, cx| {
                                     d.settings.show_filenames_only =
@@ -2484,7 +2758,7 @@ impl Desktop {
                             ))
                             .item(menus::command(
                                 &cols_owner,
-                                check(cols.apps_rules, "Количество правил"),
+                                check(cols.apps_rules, i18n::t("Количество правил", "Rules count")),
                                 I::ListChecks,
                                 |d, _, cx| {
                                     d.settings.columns.apps_rules = !d.settings.columns.apps_rules;
@@ -2494,7 +2768,7 @@ impl Desktop {
                             ))
                             .item(menus::command(
                                 &cols_owner,
-                                check(cols.apps_access, "Статус доступа"),
+                                check(cols.apps_access, i18n::t("Статус доступа", "Access status")),
                                 I::Shield,
                                 |d, _, cx| {
                                     d.settings.columns.apps_access =
@@ -2506,7 +2780,10 @@ impl Desktop {
                         } else {
                             menu.item(menus::command(
                                 &cols_owner,
-                                check(cols.rules_details, "Подробности условий"),
+                                check(
+                                    cols.rules_details,
+                                    i18n::t("Подробности условий", "Condition details"),
+                                ),
                                 I::FileText,
                                 |d, _, cx| {
                                     d.settings.columns.rules_details =
@@ -2517,7 +2794,13 @@ impl Desktop {
                             ))
                             .item(menus::command(
                                 &cols_owner,
-                                check(cols.rules_action, "Действие (Разрешить/Блокировать)"),
+                                check(
+                                    cols.rules_action,
+                                    i18n::t(
+                                        "Действие (Разрешить/Блокировать)",
+                                        "Action (Allow/Block)",
+                                    ),
+                                ),
                                 I::Shield,
                                 |d, _, cx| {
                                     d.settings.columns.rules_action =
@@ -2606,24 +2889,35 @@ impl Desktop {
                                     .text_size(px(12.5))
                                     .font_weight(FontWeight::SEMIBOLD)
                                     .text_color(rgb(p.accent))
-                                    .child(format!("Выбрано: {selected_count}")),
+                                    .child(if i18n::is_en() {
+                                        format!("Selected: {selected_count}")
+                                    } else {
+                                        format!("Выбрано: {selected_count}")
+                                    }),
                             )
                             .child(
-                                btn_ghost("bulk-select-all", "Выбрать все", None, p).on_click(
-                                    cx.listener(|this, _, _, cx| {
+                                btn_ghost(
+                                    "bulk-select-all",
+                                    i18n::t("Выбрать все", "Select all"),
+                                    None,
+                                    p,
+                                )
+                                .on_click(cx.listener(
+                                    |this, _, _, cx| {
                                         this.select_all_visible_apps(cx);
                                         cx.notify();
-                                    }),
-                                ),
+                                    },
+                                )),
                             )
-                            .child(btn_ghost("bulk-clear", "Снять", None, p).on_click(
-                                cx.listener(|this, _, _, cx| {
-                                    this.selected_apps.clear();
-                                    this.selection_anchor = None;
-                                    this.drag_selecting = false;
-                                    cx.notify();
-                                }),
-                            )),
+                            .child(
+                                btn_ghost("bulk-clear", i18n::t("Снять", "Clear"), None, p)
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.selected_apps.clear();
+                                        this.selection_anchor = None;
+                                        this.drag_selecting = false;
+                                        cx.notify();
+                                    })),
+                            ),
                     )
                     .child(
                         div()
@@ -2633,7 +2927,11 @@ impl Desktop {
                             .child(
                                 btn_primary(
                                     "bulk-allow",
-                                    format!("Разрешить ({selected_count})"),
+                                    if i18n::is_en() {
+                                        format!("Allow ({selected_count})")
+                                    } else {
+                                        format!("Разрешить ({selected_count})")
+                                    },
                                     Some(I::Check),
                                     p,
                                 )
@@ -2648,7 +2946,11 @@ impl Desktop {
                             .child(
                                 btn_soft(
                                     "bulk-block",
-                                    format!("Запретить ({selected_count})"),
+                                    if i18n::is_en() {
+                                        format!("Block ({selected_count})")
+                                    } else {
+                                        format!("Запретить ({selected_count})")
+                                    },
                                     Some(I::Ban),
                                     p,
                                 )
@@ -2663,7 +2965,11 @@ impl Desktop {
                             .child(
                                 btn_danger(
                                     "bulk-delete",
-                                    format!("Удалить ({selected_count})"),
+                                    if i18n::is_en() {
+                                        format!("Delete ({selected_count})")
+                                    } else {
+                                        format!("Удалить ({selected_count})")
+                                    },
                                     Some(I::Trash),
                                     p,
                                 )
@@ -2701,23 +3007,35 @@ impl Desktop {
                                     .text_size(px(12.5))
                                     .font_weight(FontWeight::SEMIBOLD)
                                     .text_color(rgb(p.accent))
-                                    .child(format!("Выбрано правил: {selected_count}")),
+                                    .child(if i18n::is_en() {
+                                        format!("Selected rules: {selected_count}")
+                                    } else {
+                                        format!("Выбрано правил: {selected_count}")
+                                    }),
                             )
                             .child(
-                                btn_ghost("bulk-rules-select-all", "Выбрать все", None, p)
-                                    .on_click(cx.listener(|this, _, _, cx| {
+                                btn_ghost(
+                                    "bulk-rules-select-all",
+                                    i18n::t("Выбрать все", "Select all"),
+                                    None,
+                                    p,
+                                )
+                                .on_click(cx.listener(
+                                    |this, _, _, cx| {
                                         this.select_all_visible_rules(cx);
                                         cx.notify();
-                                    })),
+                                    },
+                                )),
                             )
-                            .child(btn_ghost("bulk-rules-clear", "Снять", None, p).on_click(
-                                cx.listener(|this, _, _, cx| {
-                                    this.selected_rules.clear();
-                                    this.selection_anchor = None;
-                                    this.drag_selecting = false;
-                                    cx.notify();
-                                }),
-                            )),
+                            .child(
+                                btn_ghost("bulk-rules-clear", i18n::t("Снять", "Clear"), None, p)
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.selected_rules.clear();
+                                        this.selection_anchor = None;
+                                        this.drag_selecting = false;
+                                        cx.notify();
+                                    })),
+                            ),
                     )
                     .child(
                         div()
@@ -2727,7 +3045,11 @@ impl Desktop {
                             .child(
                                 btn_primary(
                                     "bulk-rules-enable",
-                                    format!("Включить ({selected_count})"),
+                                    if i18n::is_en() {
+                                        format!("Enable ({selected_count})")
+                                    } else {
+                                        format!("Включить ({selected_count})")
+                                    },
                                     Some(I::Check),
                                     p,
                                 )
@@ -2742,7 +3064,11 @@ impl Desktop {
                             .child(
                                 btn_soft(
                                     "bulk-rules-disable",
-                                    format!("Отключить ({selected_count})"),
+                                    if i18n::is_en() {
+                                        format!("Disable ({selected_count})")
+                                    } else {
+                                        format!("Отключить ({selected_count})")
+                                    },
                                     Some(I::Ban),
                                     p,
                                 )
@@ -2758,7 +3084,11 @@ impl Desktop {
                                 bar.child(
                                     btn_danger(
                                         "bulk-rules-delete",
-                                        format!("Удалить ({selected_count})"),
+                                        if i18n::is_en() {
+                                            format!("Delete ({selected_count})")
+                                        } else {
+                                            format!("Удалить ({selected_count})")
+                                        },
                                         Some(I::Trash),
                                         p,
                                     )
@@ -2804,11 +3134,11 @@ impl Desktop {
                         .text_size(px(12.))
                         .text_color(rgb(p.amber))
                         .child(dot(p.amber))
-                        .child(format!(
-                            "Диагностика ({}): {}",
-                            diags.len(),
-                            diags[0].message
-                        )),
+                        .child(if i18n::is_en() {
+                            format!("Diagnostics ({}): {}", diags.len(), diags[0].message)
+                        } else {
+                            format!("Диагностика ({}): {}", diags.len(), diags[0].message)
+                        }),
                 );
             }
         }
@@ -2826,22 +3156,34 @@ impl Desktop {
                         .text_color(rgb(p.text_muted))
                         .child(icon(I::Search, p.text_muted))
                         .child(if filtered {
-                            "Нет записей по текущему фильтру"
+                            i18n::t(
+                                "Нет записей по текущему фильтру",
+                                "No items match the current filter",
+                            )
                         } else if apps {
-                            "В профиле пока нет приложений"
+                            i18n::t(
+                                "В профиле пока нет приложений",
+                                "No apps in this profile yet",
+                            )
                         } else {
-                            "В профиле пока нет правил"
+                            i18n::t("В профиле пока нет правил", "No rules in this profile yet")
                         })
                         .when(filtered, |e| {
                             e.child(
-                                btn_soft("clear-filters", "Сбросить фильтры", None, p).on_click(
-                                    cx.listener(|this, _, w, cx| {
+                                btn_soft(
+                                    "clear-filters",
+                                    i18n::t("Сбросить фильтры", "Reset filters"),
+                                    None,
+                                    p,
+                                )
+                                .on_click(cx.listener(
+                                    |this, _, w, cx| {
                                         this.app_filter = AppFilter::All;
                                         this.rule_filter = RuleFilter::All;
                                         this.clear_search(w, cx);
                                         cx.notify()
-                                    }),
-                                ),
+                                    },
+                                )),
                             )
                         }),
                 )

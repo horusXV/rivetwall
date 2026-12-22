@@ -75,6 +75,8 @@ impl Default for TableColumns {
 #[serde(default)]
 pub struct AppSettings {
     pub check_updates_on_start: bool,
+    /// UI language: `"system"`, `"ru"`, or `"en"`.
+    pub language: String,
     pub dark_theme: bool,
     pub system_theme: bool,
     pub system_accent: bool,
@@ -121,6 +123,7 @@ impl Default for AppSettings {
     fn default() -> Self {
         Self {
             check_updates_on_start: false,
+            language: "system".into(),
             dark_theme: true,
             system_theme: false,
             system_accent: false,
@@ -203,6 +206,8 @@ mod tests {
         assert!(!settings.hide_on_minimize);
         settings.hide_on_minimize = true;
         assert!(!settings.check_updates_on_start);
+        assert_eq!(settings.language, "system");
+        settings.language = "en".into();
         settings.check_updates_on_start = true;
         assert!(settings.confirm_protection_toggle);
         assert!(settings.notify_exclude_system);

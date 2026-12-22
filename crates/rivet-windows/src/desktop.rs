@@ -53,6 +53,52 @@ pub fn personalization() -> Personalization {
     let accent = dword(w!(r"Software\Microsoft\Windows\DWM"), w!("AccentColor")).map(rgb_from_abgr);
     Personalization { dark, accent }
 }
+
+/// Returns `true` if the current user's Windows UI language is Russian (`ru-*`).
+pub fn system_is_russian() -> bool {
+    let mut buf = [0u16; 64];
+    let mut size = (buf.len() * 2) as u32;
+    let ok = unsafe {
+        RegGetValueW(
+            HKEY_CURRENT_USER,
+            w!(r"Control Panel\Desktop"),
+            w!("PreferredUILanguages"),
+            RRF_RT_REG_MULTI_SZ | RRF_RT_REG_SZ,
+            None,
+            Some(buf.as_mut_ptr().cast()),
+            Some(&mut size),
+        )
+        .is_ok()
+    };
+    if ok && size >= 4 {
+        let s = String::from_utf16_lossy(&buf[..(size as usize / 2)]);
+        let first = s.split('\0').next().unwrap_or("");
+        if !first.is_empty() {
+            return first.to_ascii_lowercase().starts_with("ru");
+        }
+    }
+    let mut size = (buf.len() * 2) as u32;
+    let ok = unsafe {
+        RegGetValueW(
+            HKEY_CURRENT_USER,
+            w!(r"Control Panel\International"),
+            w!("LocaleName"),
+            RRF_RT_REG_SZ,
+            None,
+            Some(buf.as_mut_ptr().cast()),
+            Some(&mut size),
+        )
+        .is_ok()
+    };
+    if ok && size >= 4 {
+        let s = String::from_utf16_lossy(&buf[..(size as usize / 2)]);
+        return s
+            .trim_end_matches('\0')
+            .to_ascii_lowercase()
+            .starts_with("ru");
+    }
+    false
+}
 pub fn elevated() -> bool {
     unsafe { IsUserAnAdmin().as_bool() }
 }

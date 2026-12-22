@@ -3,6 +3,7 @@
 mod chrome;
 mod editor;
 mod flags;
+mod i18n;
 mod inventory;
 mod log_view;
 mod menus;
@@ -495,17 +496,37 @@ impl Desktop {
                 }
                 TrayCommand::SetProfile(idx) => {
                     let (np, label) = match idx {
-                        1 => (rivet_policy::NetworkProfile::Public, "Публичная сеть"),
-                        2 => (rivet_policy::NetworkProfile::VpnOnly, "Только VPN"),
-                        3 => (rivet_policy::NetworkProfile::Offline, "Офлайн"),
-                        _ => (rivet_policy::NetworkProfile::Standard, "Обычный"),
+                        1 => (
+                            rivet_policy::NetworkProfile::Public,
+                            i18n::t("Публичная сеть", "Public network"),
+                        ),
+                        2 => (
+                            rivet_policy::NetworkProfile::VpnOnly,
+                            i18n::t("Только VPN", "VPN only"),
+                        ),
+                        3 => (
+                            rivet_policy::NetworkProfile::Offline,
+                            i18n::t("Офлайн", "Offline"),
+                        ),
+                        _ => (
+                            rivet_policy::NetworkProfile::Standard,
+                            i18n::t("Обычный", "Standard"),
+                        ),
                     };
                     self.model.doc.network_profile = np;
                     self.model.rebuild();
                     if let Err(e) = self.save() {
-                        self.notice = format!("Режим сети: {label} (в черновике) · {e}");
+                        self.notice = if i18n::is_en() {
+                            format!("Network mode: {label} (draft) · {e}")
+                        } else {
+                            format!("Режим сети: {label} (в черновике) · {e}")
+                        };
                     } else {
-                        self.notice = format!("Режим сети: {label}");
+                        self.notice = if i18n::is_en() {
+                            format!("Network mode: {label}")
+                        } else {
+                            format!("Режим сети: {label}")
+                        };
                     }
                 }
                 TrayCommand::ToggleNotifications => {
@@ -596,7 +617,11 @@ impl Desktop {
                         .unwrap_or(0);
                     let expired = this.model.purge_expired_timers(now_secs);
                     if expired > 0 {
-                        this.notice = format!("Истекло временных правил: {expired}");
+                        this.notice = if i18n::is_en() {
+                            format!("Temporary rules expired: {expired}")
+                        } else {
+                            format!("Истекло временных правил: {expired}")
+                        };
                         changed = true;
                     }
                     // Never publish an open draft (or an unrelated imported profile) on a timer tick.
@@ -648,9 +673,15 @@ impl Desktop {
     fn request_admin(&mut self, detail: &str, window: &mut Window, cx: &mut Context<Self>) {
         let answer = window.prompt(
             gpui::PromptLevel::Info,
-            "Перезапустить Rivetwall с правами администратора?",
+            i18n::t(
+                "Перезапустить Rivetwall с правами администратора?",
+                "Restart Rivetwall as administrator?",
+            ),
             Some(detail),
-            &["Перезапустить", "Отмена"],
+            &[
+                i18n::t("Перезапустить", "Restart"),
+                i18n::t("Отмена", "Cancel"),
+            ],
             cx,
         );
         cx.spawn_in(window, async move |view, cx| {
@@ -659,7 +690,11 @@ impl Desktop {
             }
             let _ = view.update_in(cx, |d, w, cx| {
                 if d.model.dirty() || d.editor.is_some() || d.file_input.is_some() || d.opening {
-                    d.notice = "Завершите редактирование и проверьте автосохранение".into()
+                    d.notice = i18n::t(
+                        "Завершите редактирование и проверьте автосохранение",
+                        "Finish editing and check autosave",
+                    )
+                    .into()
                 } else {
                     match rivet_windows::desktop::relaunch(d.source.as_deref(), true) {
                         Ok(()) => {
@@ -685,14 +720,23 @@ impl Desktop {
             return;
         }
         if self.model.dirty() || self.editor.is_some() || self.opening {
-            self.notice =
-                "Завершите редактирование и проверьте автосохранение перед включением защиты"
-                    .into();
+            self.notice = i18n::t(
+                "Завершите редактирование и проверьте автосохранение перед включением защиты",
+                "Finish editing and check autosave before enabling protection",
+            )
+            .into();
             cx.notify();
             return;
         }
         if !rivet_windows::desktop::elevated() {
-            self.request_admin("Для управления фильтрами Windows нужны дополнительные права. После перезапуска проверьте профиль и включите защиту ещё раз.",window,cx);
+            self.request_admin(
+                i18n::t(
+                    "Для управления фильтрами Windows нужны дополнительные права. После перезапуска проверьте профиль и включите защиту ещё раз.",
+                    "Administrator privileges are required to manage Windows filters. After restarting, verify your profile and enable protection again.",
+                ),
+                window,
+                cx,
+            );
             return;
         }
         self.persistent = persistent;
@@ -711,13 +755,21 @@ impl Desktop {
                     if let Some(t) = &self.tray {
                         t.set_state(Some(self.filtering));
                     }
-                    self.notice = format!("Фильтрация отключена · удалено фильтров WFP: {removed}");
+                    self.notice = if i18n::is_en() {
+                        format!("Filtering disabled · WFP filters removed: {removed}")
+                    } else {
+                        format!("Фильтрация отключена · удалено фильтров WFP: {removed}")
+                    };
                 }
                 Err(e) => self.notice = e,
             }
         } else {
             if self.model.dirty() {
-                self.notice = "Не удалось сохранить изменения перед включением защиты".into();
+                self.notice = i18n::t(
+                    "Не удалось сохранить изменения перед включением защиты",
+                    "Failed to save changes before enabling protection",
+                )
+                .into();
                 return;
             }
             let plan = runtime::compile_live(&self.model.policy, self.settings.ipcheck_enabled);
@@ -730,10 +782,17 @@ impl Desktop {
                         t.set_state(Some(self.filtering));
                     }
 
-                    self.notice = format!(
-                        "Фильтрация включена · применено фильтров WFP: {}",
-                        report.added + report.unchanged
-                    );
+                    self.notice = if i18n::is_en() {
+                        format!(
+                            "Filtering enabled · WFP filters applied: {}",
+                            report.added + report.unchanged
+                        )
+                    } else {
+                        format!(
+                            "Фильтрация включена · применено фильтров WFP: {}",
+                            report.added + report.unchanged
+                        )
+                    };
                     self.sync_subscription();
                 }
                 Err(e) => self.notice = e,
@@ -762,15 +821,31 @@ impl Desktop {
         if self.filtering {
             let plan = runtime::compile_live(&self.model.policy, self.settings.ipcheck_enabled);
             let mut backend = rivet_windows::wfp_live::LiveWfpBackend::open()?;
-            let report = rivet_wfp::apply_plan(&mut backend, &plan)
-                .map_err(|e| format!("Версия №{id} сохранена. Ошибка WFP · {e}"))?;
+            let report = rivet_wfp::apply_plan(&mut backend, &plan).map_err(|e| {
+                if i18n::is_en() {
+                    format!("Version #{id} saved. WFP error · {e}")
+                } else {
+                    format!("Версия №{id} сохранена. Ошибка WFP · {e}")
+                }
+            })?;
             self.applied = Some(self.model.policy.clone());
-            self.notice = format!(
-                "Версия №{id} сохранена и применена в WFP (+{} / -{})",
-                report.added, report.removed
-            );
+            self.notice = if i18n::is_en() {
+                format!(
+                    "Version #{id} saved and applied to WFP (+{} / -{})",
+                    report.added, report.removed
+                )
+            } else {
+                format!(
+                    "Версия №{id} сохранена и применена в WFP (+{} / -{})",
+                    report.added, report.removed
+                )
+            };
         } else {
-            self.notice = format!("Сохранена версия №{id}");
+            self.notice = if i18n::is_en() {
+                format!("Saved version #{id}")
+            } else {
+                format!("Сохранена версия №{id}")
+            };
         }
         Ok(())
     }
@@ -781,20 +856,40 @@ impl Desktop {
             .unwrap_or_else(std::env::temp_dir);
         let dir = root.join("Rivetwall");
         if let Err(e) = std::fs::create_dir_all(&dir) {
-            self.notice = format!("Ошибка экспорта: {e}");
+            self.notice = if i18n::is_en() {
+                format!("Export error: {e}")
+            } else {
+                format!("Ошибка экспорта: {e}")
+            };
             return;
         }
         let path = dir.join("export.xml");
         let xml = rivet_import::export_xml(&self.model.to_profile());
         match rivet_import::write_atomic(&path, xml.as_bytes()) {
-            Ok(()) => self.notice = format!("Экспортировано: {}", path.display()),
-            Err(e) => self.notice = format!("Ошибка экспорта: {e}"),
+            Ok(()) => {
+                self.notice = if i18n::is_en() {
+                    format!("Exported: {}", path.display())
+                } else {
+                    format!("Экспортировано: {}", path.display())
+                }
+            }
+            Err(e) => {
+                self.notice = if i18n::is_en() {
+                    format!("Export error: {e}")
+                } else {
+                    format!("Ошибка экспорта: {e}")
+                }
+            }
         }
     }
 
     fn restore(&mut self, id: Option<i64>) -> Result<(), String> {
         if self.model.dirty() {
-            return Err("Повторите сохранение или отмените правки перед восстановлением".into());
+            return Err(i18n::t(
+                "Повторите сохранение или отмените правки перед восстановлением",
+                "Retry saving or undo edits before restoring",
+            )
+            .into());
         }
         self.model.restore(self.store.as_ref().ok(), id)?;
         self.model.complete_system_catalog();
@@ -806,9 +901,13 @@ impl Desktop {
         self.rule_section = RuleSection::User;
         self.switch(Tab::Apps);
         self.notice = if let Some(id) = id {
-            format!("Восстановлена версия №{id}")
+            if i18n::is_en() {
+                format!("Restored version #{id}")
+            } else {
+                format!("Восстановлена версия №{id}")
+            }
         } else {
-            "Исходный профиль".into()
+            i18n::t("Исходный профиль", "Original profile").into()
         };
         Ok(())
     }
@@ -847,7 +946,10 @@ impl Desktop {
                         .pt_3()
                         .text_size(px(16.))
                         .font_weight(FontWeight::SEMIBOLD)
-                        .child("Выберите приложение для проверки"),
+                        .child(i18n::t(
+                            "Выберите приложение для проверки",
+                            "Select an app to check",
+                        )),
                 )
                 .child(
                     div()
@@ -857,13 +959,22 @@ impl Desktop {
                         .pb_3()
                         .border_b_1()
                         .border_color(rgb(p.border))
-                        .child("Симулятор политики: выберите приложение и проверьте, разрешит ли профиль подключение к указанному IP и порту. Пакеты в сеть не отправляются."),
+                        .child(i18n::t(
+                            "Симулятор политики: выберите приложение и проверьте, разрешит ли профиль подключение к указанному IP и порту. Пакеты в сеть не отправляются.",
+                            "Policy simulator: choose an app and check whether the profile allows connecting to a given IP and port. No network packets are sent.",
+                        )),
                 );
             if matches.is_empty() {
                 return wrap.child(div().p_4().child(if q.is_empty() {
-                    "Добавьте EXE в настройках профиля или выберите соединение."
+                    i18n::t(
+                        "Добавьте EXE в настройках профиля или выберите соединение.",
+                        "Add an EXE in profile settings or select a connection.",
+                    )
                 } else {
-                    "Нет приложений по этому запросу."
+                    i18n::t(
+                        "Нет приложений по этому запросу.",
+                        "No apps matching this query.",
+                    )
                 }));
             }
             let list = uniform_list(
@@ -906,7 +1017,11 @@ impl Desktop {
                                             .text_color(rgb(p.text_muted))
                                             .child(path.clone()),
                                     )
-                                    .child(div().text_color(rgb(p.accent)).child("Проверить →"))
+                                    .child(
+                                        div()
+                                            .text_color(rgb(p.accent))
+                                            .child(i18n::t("Проверить →", "Check →")),
+                                    )
                                     .on_click(
                                         cx.listener(move |d, _, w, cx| d.check_app(i, w, cx)),
                                     ),
@@ -947,20 +1062,24 @@ impl Desktop {
             .rounded_lg()
             .bg(rgb(p.segment_bg))
             .child(
-                seg_item("sim-out", "Исходящее", !self.inbound, p).on_click(cx.listener(
-                    |this, _, _, cx| {
-                        this.inbound = false;
-                        cx.notify()
-                    },
-                )),
+                seg_item(
+                    "sim-out",
+                    i18n::t("Исходящее", "Outbound"),
+                    !self.inbound,
+                    p,
+                )
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.inbound = false;
+                    cx.notify()
+                })),
             )
             .child(
-                seg_item("sim-in", "Входящее", self.inbound, p).on_click(cx.listener(
-                    |this, _, _, cx| {
+                seg_item("sim-in", i18n::t("Входящее", "Inbound"), self.inbound, p).on_click(
+                    cx.listener(|this, _, _, cx| {
                         this.inbound = true;
                         cx.notify()
-                    },
-                )),
+                    }),
+                ),
             );
 
         wrap = wrap.child(
@@ -983,13 +1102,24 @@ impl Desktop {
                         .text_size(px(12.))
                         .text_color(rgb(p.text_secondary))
                         .child(if self.inspect_flow.is_some() {
-                            "По выбранному адресу · расчёт по профилю без отправки пакетов"
+                            i18n::t(
+                                "По выбранному адресу · расчёт по профилю без отправки пакетов",
+                                "For selected address · evaluated against profile without sending packets",
+                            )
                         } else {
-                            "Из списка приложений · расчёт по профилю без отправки пакетов"
+                            i18n::t(
+                                "Из списка приложений · расчёт по профилю без отправки пакетов",
+                                "From app list · evaluated against profile without sending packets",
+                            )
                         }),
                 )
                 .child(
-                    btn_soft("choose-test", "Сменить приложение", None, p).on_click(cx.listener(
+                    btn_soft(
+                        "choose-test",
+                        i18n::t("Сменить приложение", "Change app"),
+                        None,
+                        p,
+                    ).on_click(cx.listener(
                         |d, _, w, cx| {
                             d.inspect_flow = None;
                             d.test_app = None;
@@ -1094,7 +1224,10 @@ impl Desktop {
                                 .border_1()
                                 .border_color(rgb(p.red_border))
                                 .text_color(rgb(p.red))
-                                .child("Укажите IP и порт, например 192.168.1.10:443 или [2001:db8::1]:443."),
+                                .child(i18n::t(
+                                    "Укажите IP и порт, например 192.168.1.10:443 или [2001:db8::1]:443.",
+                                    "Enter an IP and port, e.g. 192.168.1.10:443 or [2001:db8::1]:443.",
+                                )),
                         );
                     }
                 }
@@ -1102,11 +1235,17 @@ impl Desktop {
         }
 
         let caption = if self.inspect_flow.is_some() {
-            "Выбранный сетевой адрес"
+            i18n::t("Выбранный сетевой адрес", "Selected network address")
         } else if targets.len() > 1 {
-            "Примеры адресов · введите свой IP и порт для точной проверки"
+            i18n::t(
+                "Примеры адресов · введите свой IP и порт для точной проверки",
+                "Sample addresses · enter your own IP and port for an exact check",
+            )
         } else {
-            "Результат для указанного адреса"
+            i18n::t(
+                "Результат для указанного адреса",
+                "Result for specified address",
+            )
         };
         wrap = wrap.child(
             div()
@@ -1135,9 +1274,9 @@ impl Desktop {
             });
             let allow = d.action == Action::Allow;
             let label = if allow {
-                "Разрешено"
+                i18n::t("Разрешено", "Allowed")
             } else {
-                "Блокировано"
+                i18n::t("Блокировано", "Blocked")
             };
             if !format!("{address} {label} {}", d.reason)
                 .to_lowercase()
@@ -1184,19 +1323,28 @@ impl Desktop {
                         menu.min_w(px(236.))
                             .item(menus::command(
                                 &menu_owner,
-                                "Создать правило для адреса…",
+                                i18n::t("Создать правило для адреса…", "Create rule for address…"),
                                 I::Plus,
                                 move |this, w, cx| this.draft_for(&file, Some(parsed), w, cx),
                             ))
                             .separator()
-                            .item(menus::copy("Копировать адрес", copy_addr.clone()))
-                            .item(menus::copy("Копировать основание", reason.clone()))
+                            .item(menus::copy(
+                                i18n::t("Копировать адрес", "Copy address"),
+                                copy_addr.clone(),
+                            ))
+                            .item(menus::copy(
+                                i18n::t("Копировать основание", "Copy reason"),
+                                reason.clone(),
+                            ))
                     }),
             );
         }
 
         if shown == 0 {
-            return wrap.child(div().p_4().child("Нет результатов по этому запросу"));
+            return wrap.child(div().p_4().child(i18n::t(
+                "Нет результатов по этому запросу",
+                "No results matching this query",
+            )));
         }
         wrap.child(results)
     }
@@ -1239,9 +1387,13 @@ impl Render for Desktop {
                 cx,
             ))
             .when(!self.notice.is_empty(), |v| {
-                let is_err = self.notice.to_lowercase().contains("ошибк")
-                    || self.notice.to_lowercase().contains("не удалось")
-                    || self.notice.to_lowercase().contains("нужны права");
+                let lower = self.notice.to_lowercase();
+                let is_err = lower.contains("ошибк")
+                    || lower.contains("не удалось")
+                    || lower.contains("нужны права")
+                    || lower.contains("error")
+                    || lower.contains("failed")
+                    || lower.contains("administrator");
                 let (bg, fg, brd) = if is_err {
                     (p.red_soft, p.red, p.red_border)
                 } else {
@@ -1474,6 +1626,10 @@ fn main() -> Result<(), String> {
             rivet_windows::desktop::elevated()
         ),
     );
+    let settings = rivet_core::AppSettings::default_path()
+        .map(|p| rivet_core::AppSettings::load(&p))
+        .unwrap_or_default();
+    i18n::set_lang(i18n::resolve(&settings.language));
     let local_profile = file.is_none();
     let profiles::Loaded {
         model,
@@ -1483,9 +1639,6 @@ fn main() -> Result<(), String> {
         title,
         notice,
     } = profiles::load(file)?;
-    let settings = rivet_core::AppSettings::default_path()
-        .map(|p| rivet_core::AppSettings::load(&p))
-        .unwrap_or_default();
     let personalization = rivet_windows::desktop::personalization();
 
     gpui_platform::application()
@@ -1523,13 +1676,19 @@ fn main() -> Result<(), String> {
                 },
                 move |window, cx| {
                     window.set_window_title("Rivetwall");
-                    let query =
-                        cx.new(|cx| InputState::new(window, cx).placeholder("Найти…  Ctrl+F"));
-                    let settings_query =
-                        cx.new(|cx| InputState::new(window, cx).placeholder("Поиск параметров"));
-                    let target = cx.new(|cx| {
+                    let query = cx.new(|cx| {
                         InputState::new(window, cx)
-                            .placeholder("192.168.1.10:443 или [2001:db8::1]:443")
+                            .placeholder(i18n::t("Найти…  Ctrl+F", "Search…  Ctrl+F"))
+                    });
+                    let settings_query = cx.new(|cx| {
+                        InputState::new(window, cx)
+                            .placeholder(i18n::t("Поиск параметров", "Search settings"))
+                    });
+                    let target = cx.new(|cx| {
+                        InputState::new(window, cx).placeholder(i18n::t(
+                            "192.168.1.10:443 или [2001:db8::1]:443",
+                            "192.168.1.10:443 or [2001:db8::1]:443",
+                        ))
                     });
                     let mode = rivet_windows::wfp_live::LiveWfpBackend::active_mode();
                     let filtering = matches!(mode, Ok(Some(_)));
@@ -1548,8 +1707,20 @@ fn main() -> Result<(), String> {
                             match rivet_windows::wfp_live::LiveWfpBackend::open().and_then(|mut b|
                                 rivet_wfp::transaction::upgrade_unicode_ids(&mut b,&plan).map_err(|e|e.to_string())) {
                                 Ok(0)=>{},
-                                Ok(n)=>notice=format!("Обновлены фильтры для путей Unicode: {n}"),
-                                Err(e)=>notice=format!("Не удалось обновить фильтры · {e}"),
+                                Ok(n) => {
+                                    notice = if i18n::is_en() {
+                                        format!("Updated filters for Unicode paths: {n}")
+                                    } else {
+                                        format!("Обновлены фильтры для путей Unicode: {n}")
+                                    }
+                                }
+                                Err(e) => {
+                                    notice = if i18n::is_en() {
+                                        format!("Failed to update filters · {e}")
+                                    } else {
+                                        format!("Не удалось обновить фильтры · {e}")
+                                    }
+                                }
                             }
                         }
                         if rivet_windows::wfp_live::LiveWfpBackend::matches_plan(&plan){applied=Some(model.policy.clone());}
@@ -1667,7 +1838,17 @@ fn main() -> Result<(), String> {
                         };
                         if let Some(id) = update_id.as_deref() {
                             rivet_windows::updates::finish_restart(id);
-                            d.notice = format!("Rivetwall обновлён до версии {}", rivet_windows::updates::CURRENT);
+                            d.notice = if i18n::is_en() {
+                                format!(
+                                    "Rivetwall updated to version {}",
+                                    rivet_windows::updates::CURRENT
+                                )
+                            } else {
+                                format!(
+                                    "Rivetwall обновлён до версии {}",
+                                    rivet_windows::updates::CURRENT
+                                )
+                            };
                         }
                         d.sync_subscription();
                         d.refresh(cx);
@@ -1715,9 +1896,22 @@ fn main() -> Result<(), String> {
                                 should_close = false;
                                 let answer = w.prompt(
                                     gpui::PromptLevel::Warning,
-                                    "Настроенные фильтры продолжат свою работу даже после завершения программы, выйти?",
-                                    Some("Фильтры WFP останутся активными в Windows, но журнал, уведомления и временные таймеры остановятся до следующего запуска Rivetwall."),
-                                    &["Да", "Больше не спрашивать и выйти", "Нет"],
+                                    i18n::t(
+                                        "Настроенные фильтры продолжат свою работу даже после завершения программы, выйти?",
+                                        "Configured filters will continue working even after the app exits. Exit?",
+                                    ),
+                                    Some(i18n::t(
+                                        "Фильтры WFP останутся активными в Windows, но журнал, уведомления и временные таймеры остановятся до следующего запуска Rivetwall.",
+                                        "WFP filters will remain active in Windows, but logging, notifications, and temporary timers will pause until Rivetwall is launched again.",
+                                    )),
+                                    &[
+                                        i18n::t("Да", "Yes"),
+                                        i18n::t(
+                                            "Больше не спрашивать и выйти",
+                                            "Don't ask again and exit",
+                                        ),
+                                        i18n::t("Нет", "No"),
+                                    ],
                                     cx,
                                 );
                                 cx.spawn_in(w, async move |view, cx| {

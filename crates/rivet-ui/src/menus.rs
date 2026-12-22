@@ -1,4 +1,5 @@
 use super::*;
+use crate::i18n::{is_en, t};
 use gpui_component::menu::{PopupMenu, PopupMenuItem as Item};
 
 pub(super) fn copy(label: &'static str, text: String) -> Item {
@@ -9,7 +10,7 @@ pub(super) fn copy(label: &'static str, text: String) -> Item {
 
 pub(super) fn reveal(path: String) -> Item {
     // Do not run a command from a profile. Only reveal an existing local file.
-    Item::new("Показать в проводнике")
+    Item::new(t("Показать в проводнике", "Show in Explorer"))
         .icon(I::FolderOpen)
         .on_click(move |_, _, cx| {
             let p = std::path::Path::new(&path);
@@ -65,30 +66,34 @@ pub(super) fn profile_menu(
             .item(command(
                 owner,
                 if on {
-                    "Сбросить к умолчанию"
+                    t("Сбросить к умолчанию", "Reset to default")
                 } else {
-                    "Разрешить все сети"
+                    t("Разрешить все сети", "Allow all networks")
                 },
                 if on { I::RefreshCw } else { I::Check },
                 move |this, _, _| this.toggle(index, !on),
             ))
             .item(command(
                 owner,
-                "Заблокировать все сети",
+                t("Заблокировать все сети", "Block all networks"),
                 I::Ban,
                 move |this, _, _| {
                     this.model.block_app_all(index);
                     this.current = index;
-                    this.notice = "Доступ приложения заблокирован".into();
+                    this.notice = t(
+                        "Доступ приложения заблокирован",
+                        "Application access blocked",
+                    )
+                    .into();
                 },
             ))
             .item(
                 command(
                     owner,
                     if cancel {
-                        "Отменить таймер"
+                        t("Отменить таймер", "Cancel timer")
                     } else {
-                        "Разрешить на 15 минут"
+                        t("Разрешить на 15 минут", "Allow for 15 minutes")
                     },
                     I::FileClock,
                     move |d, _, cx| d.change_timer(&timed, (!cancel).then_some(15), cx),
@@ -97,7 +102,7 @@ pub(super) fn profile_menu(
             )
             .item(command(
                 owner,
-                "Создать правило…",
+                t("Создать правило…", "Create rule…"),
                 I::Plus,
                 move |this, w, cx| {
                     this.current = index;
@@ -107,7 +112,7 @@ pub(super) fn profile_menu(
             .item(
                 command(
                     owner,
-                    "Показать правила",
+                    t("Показать правила", "Show rules"),
                     I::ListChecks,
                     move |this, w, cx| this.show_rules(index, w, cx),
                 )
@@ -115,26 +120,26 @@ pub(super) fn profile_menu(
             )
             .item(command(
                 owner,
-                "Проверить соединение",
+                t("Проверить соединение", "Test connection"),
                 I::Network,
                 move |this, w, cx| this.check_app(index, w, cx),
             ))
             .separator()
             .item(command(
                 owner,
-                "Пресет: только HTTPS (:443)",
+                t("Пресет: только HTTPS (:443)", "Preset: HTTPS only (:443)"),
                 I::Shield,
                 move |this, _, _| this.apply_app_preset(index, rivet_policy::AppPreset::HttpsOnly),
             ))
             .item(command(
                 owner,
-                "Пресет: только LAN",
+                t("Пресет: только LAN", "Preset: LAN only"),
                 I::Globe,
                 move |this, _, _| this.apply_app_preset(index, rivet_policy::AppPreset::LanOnly),
             ))
             .item(command(
                 owner,
-                "Пресет: только Localhost",
+                t("Пресет: только Localhost", "Preset: Localhost only"),
                 I::Monitor,
                 move |this, _, _| {
                     this.apply_app_preset(index, rivet_policy::AppPreset::LocalhostOnly)
@@ -142,32 +147,39 @@ pub(super) fn profile_menu(
             ))
             .item(command(
                 owner,
-                "Пресет: полная блокировка",
+                t("Пресет: полная блокировка", "Preset: Block all"),
                 I::Ban,
                 move |this, _, _| this.apply_app_preset(index, rivet_policy::AppPreset::BlockAll),
             ))
             .separator()
-            .item(copy("Копировать путь", path.clone()))
-            .item(copy("Копировать имя", basename(&path).to_owned()));
+            .item(copy(t("Копировать путь", "Copy path"), path.clone()))
+            .item(copy(
+                t("Копировать имя", "Copy name"),
+                basename(&path).to_owned(),
+            ));
         // Local profile paths only. Disable Explorer / SHA-256 for absent demo entries.
         let exists = std::path::Path::new(&path).is_file();
         let hash_path = path.clone();
         menu.item(
             command(
                 owner,
-                "Подпись и SHA-256",
+                t("Подпись и SHA-256", "Signature & SHA-256"),
                 I::FileText,
                 move |this, _, cx| {
                     let info =
                         rivet_windows::identity::inspect_file(std::path::Path::new(&hash_path));
                     let sig = if info.signed {
-                        "Подпись: валидна"
+                        t("Подпись: валидна", "Signature: valid")
                     } else {
-                        "Без цифровой подписи"
+                        t("Без цифровой подписи", "Unsigned")
                     };
                     if let Some(hex) = info.sha256 {
                         cx.write_to_clipboard(gpui::ClipboardItem::new_string(hex));
-                        this.notice = format!("{sig} · SHA-256 скопирован");
+                        this.notice = if is_en() {
+                            format!("{sig} · SHA-256 copied")
+                        } else {
+                            format!("{sig} · SHA-256 скопирован")
+                        };
                     } else {
                         this.notice = sig.into();
                     }
@@ -180,7 +192,7 @@ pub(super) fn profile_menu(
         .item(
             command(
                 owner,
-                "Удалить из профиля",
+                t("Удалить из профиля", "Remove from profile"),
                 I::Trash,
                 move |this, _, _| match this.model.remove_app(index) {
                     Ok(removed) => {
@@ -188,7 +200,8 @@ pub(super) fn profile_menu(
                             .current
                             .min(this.model.doc.apps.len().saturating_sub(1));
                         this.selected_rule = None;
-                        this.notice = format!("Удалено: {}", basename(&removed));
+                        this.notice =
+                            format!("{}: {}", t("Удалено", "Removed"), basename(&removed));
                     }
                     Err(e) => this.notice = e,
                 },
@@ -212,7 +225,7 @@ pub(super) fn profile_menu(
         menu.label(r.name.clone())
             .item(command(
                 owner,
-                "Изменить…",
+                t("Изменить…", "Edit…"),
                 I::SlidersHorizontal,
                 move |this, w, cx| {
                     this.selected_rule = Some(index);
@@ -222,9 +235,9 @@ pub(super) fn profile_menu(
             .item(command(
                 owner,
                 if on {
-                    "Отключить правило"
+                    t("Отключить правило", "Disable rule")
                 } else {
-                    "Включить правило"
+                    t("Включить правило", "Enable rule")
                 },
                 I::Check,
                 move |this, _, _| this.toggle(index, !on),
@@ -232,27 +245,30 @@ pub(super) fn profile_menu(
             .item(command(
                 owner,
                 if allow {
-                    "Сменить на «Блокировать»"
+                    t("Сменить на «Блокировать»", "Switch to Block")
                 } else {
-                    "Сменить на «Разрешить»"
+                    t("Сменить на «Разрешить»", "Switch to Allow")
                 },
                 if allow { I::Ban } else { I::Check },
                 move |this, _, _| this.toggle_rule_action(index),
             ))
             .item(command(
                 owner,
-                "Дублировать…",
+                t("Дублировать…", "Duplicate…"),
                 I::Copy,
                 move |this, w, cx| this.duplicate(index, w, cx),
             ))
             .separator()
-            .item(copy("Копировать название", r.name.clone()))
-            .item(copy("Копировать адрес", addr))
+            .item(copy(t("Копировать название", "Copy name"), r.name.clone()))
+            .item(copy(t("Копировать адрес", "Copy address"), addr))
             .when(!r.is_system, |m| {
                 m.separator().item(
-                    command(owner, "Удалить…", I::Trash, move |this, w, cx| {
-                        this.confirm_delete(index, w, cx)
-                    })
+                    command(
+                        owner,
+                        t("Удалить…", "Delete…"),
+                        I::Trash,
+                        move |this, w, cx| this.confirm_delete(index, w, cx),
+                    )
                     .danger(),
                 )
             })

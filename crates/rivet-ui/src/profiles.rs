@@ -28,14 +28,14 @@ fn load_profile(file: Option<std::path::PathBuf>, resume: bool) -> Result<Loaded
     let (bytes, title, seed_defaults) = match &file {
         Some(p) if p.as_os_str().is_empty() => (
             include_bytes!("../../../fixtures/empty.xml").to_vec(),
-            "Новый профиль".into(),
+            i18n::t("Новый профиль", "New profile").into(),
             true,
         ),
         Some(p) => (
             rivet_import::read(p)?,
             p.file_name()
                 .map(|n| n.to_string_lossy().into_owned())
-                .unwrap_or_else(|| "Профиль".into()),
+                .unwrap_or_else(|| i18n::t("Профиль", "Profile").into()),
             false,
         ),
         None => {
@@ -47,11 +47,15 @@ fn load_profile(file: Option<std::path::PathBuf>, resume: bool) -> Result<Loaded
                 }
             }) && local.is_file()
             {
-                (rivet_import::read(&local)?, "Мой профиль".into(), false)
+                (
+                    rivet_import::read(&local)?,
+                    i18n::t("Мой профиль", "My profile").into(),
+                    false,
+                )
             } else {
                 (
                     include_bytes!("../../../fixtures/empty.xml").to_vec(),
-                    "Мой профиль".into(),
+                    i18n::t("Мой профиль", "My profile").into(),
                     true,
                 )
             }
@@ -67,14 +71,25 @@ fn load_profile(file: Option<std::path::PathBuf>, resume: bool) -> Result<Loaded
             rivet_import::ContainerFormat::Utf8BomXml => "XML (UTF-8 BOM)",
             rivet_import::ContainerFormat::SwcContainer { .. } => "SWC",
         };
-        import_notice = format!(
-            "Импорт {fmt_label} v{}: {} прил. ({} разр.), {} правил ({} откл.)",
-            report.xml_version,
-            report.apps_count,
-            report.allowed_apps_count,
-            report.enabled_rules_count + report.disabled_rules_count,
-            report.disabled_rules_count
-        );
+        import_notice = if i18n::is_en() {
+            format!(
+                "Imported {fmt_label} v{}: {} apps ({} allowed), {} rules ({} disabled)",
+                report.xml_version,
+                report.apps_count,
+                report.allowed_apps_count,
+                report.enabled_rules_count + report.disabled_rules_count,
+                report.disabled_rules_count
+            )
+        } else {
+            format!(
+                "Импорт {fmt_label} v{}: {} прил. ({} разр.), {} правил ({} откл.)",
+                report.xml_version,
+                report.apps_count,
+                report.allowed_apps_count,
+                report.enabled_rules_count + report.disabled_rules_count,
+                report.disabled_rules_count
+            )
+        };
         Model::new(profile)
     } else {
         Model::new(rivet_import::parse(&bytes)?)
@@ -113,16 +128,28 @@ fn load_profile(file: Option<std::path::PathBuf>, resume: bool) -> Result<Loaded
             model.load_head(db)?;
             if let Some(id) = model.head {
                 if notice.is_empty() {
-                    notice = format!("Версия №{id}");
+                    notice = if i18n::is_en() {
+                        format!("Version #{id}")
+                    } else {
+                        format!("Версия №{id}")
+                    };
                 } else {
-                    notice = format!("{notice} · версия №{id}");
+                    notice = if i18n::is_en() {
+                        format!("{notice} · version #{id}")
+                    } else {
+                        format!("{notice} · версия №{id}")
+                    };
                 }
             }
         }
         Ok(())
     })();
     if let Err(e) = init {
-        notice = format!("Ошибка истории · {e}")
+        notice = if i18n::is_en() {
+            format!("History error · {e}")
+        } else {
+            format!("Ошибка истории · {e}")
+        };
     }
 
     model.complete_system_catalog();
@@ -144,11 +171,15 @@ impl Desktop {
                 .unwrap_or_default()
                 .as_millis();
             let file = default_profile_path()
-                .ok_or("Нет LOCALAPPDATA")?
+                .ok_or(i18n::t("Нет LOCALAPPDATA", "LOCALAPPDATA not set"))?
                 .with_file_name(format!("backup-{now}.json"));
             std::fs::create_dir_all(file.parent().unwrap()).map_err(|e| e.to_string())?;
             rivet_import::write_atomic(&file, &self.model.backup()?)?;
-            Ok(format!("Копия · {}", file.display()))
+            Ok(if i18n::is_en() {
+                format!("Backup · {}", file.display())
+            } else {
+                format!("Копия · {}", file.display())
+            })
         })();
         self.notice = result.unwrap_or_else(|e| e);
     }
@@ -157,7 +188,13 @@ impl Desktop {
             files: true,
             directories: false,
             multiple: false,
-            prompt: Some("Добавить исполняемый файл (.exe)".into()),
+            prompt: Some(
+                i18n::t(
+                    "Добавить исполняемый файл (.exe)",
+                    "Add executable file (.exe)",
+                )
+                .into(),
+            ),
         });
         cx.spawn_in(window, async move |this, cx| {
             if let Ok(Ok(Some(mut paths))) = response.await
@@ -173,7 +210,11 @@ impl Desktop {
                             this.clear_search(window, cx);
                             this.switch(Tab::Apps);
                             this.refresh(cx);
-                            this.notice = format!("Добавлено: {}", basename(&path));
+                            this.notice = if i18n::is_en() {
+                                format!("Added: {}", basename(&path))
+                            } else {
+                                format!("Добавлено: {}", basename(&path))
+                            };
                         }
                         Err(e) => this.notice = e,
                     }
@@ -186,7 +227,10 @@ impl Desktop {
 
     pub(super) fn show_open(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.file_input = Some(cx.new(|cx| {
-            InputState::new(window, cx).placeholder(r"C:\Profiles\profile.xml или profile.swc")
+            InputState::new(window, cx).placeholder(i18n::t(
+                r"C:\Profiles\profile.xml или profile.swc",
+                r"C:\Profiles\profile.xml or profile.swc",
+            ))
         }));
         cx.notify()
     }
@@ -210,7 +254,7 @@ impl Desktop {
                     .text_size(px(14.))
                     .font_weight(FontWeight::SEMIBOLD)
                     .text_color(rgb(p.text))
-                    .child("Импорт профиля"),
+                    .child(i18n::t("Импорт профиля", "Import Profile")),
             )
             .child(div().flex_1())
             .child(
@@ -230,9 +274,10 @@ impl Desktop {
             .py_4()
             .gap_3()
             .bg(rgb(p.surface))
-            .child(div().text_color(rgb(p.text_secondary)).child(
+            .child(div().text_color(rgb(p.text_secondary)).child(i18n::t(
                 "Выберите XML или контейнер .swc simplewall (с проверкой SHA-256) либо резервную копию JSON. Профиль будет сохранён и применён. Исходный файл не изменится.",
-            ))
+                "Choose a simplewall XML or .swc container (with SHA-256 check), or a JSON backup. The profile will be saved and applied. The source file will not be modified.",
+            )))
             .child(
                 div()
                     .flex()
@@ -244,7 +289,12 @@ impl Desktop {
                             .child(Input::new(input).small().cleanable(true)),
                     )
                     .child(
-                        btn_soft("browse", "Обзор…", Some(I::FolderOpen), p).on_click(cx.listener(
+                        btn_soft(
+                            "browse",
+                            i18n::t("Обзор…", "Browse…"),
+                            Some(I::FolderOpen),
+                            p,
+                        ).on_click(cx.listener(
                             |this, _, w, cx| {
                                 if !this.opening {
                                     this.pick_profile(None, w, cx)
@@ -279,38 +329,44 @@ impl Desktop {
             .border_t_1()
             .border_color(rgb(p.border))
             .child(
-                btn_primary("load", "Импортировать", None, p).on_click(cx.listener(
-                    |this, _, w, cx| {
+                btn_primary("load", i18n::t("Импортировать", "Import"), None, p).on_click(
+                    cx.listener(|this, _, w, cx| {
                         if this.opening {
                             return;
                         }
                         let path = this.file_input.as_ref().unwrap().read(cx).value();
                         let path = path.trim().trim_matches('"');
                         if path.is_empty() {
-                            this.notice = "Введите путь к файлу".into();
+                            this.notice = i18n::t("Введите путь к файлу", "Enter file path").into();
                             cx.notify();
                             return;
                         }
                         this.pick_profile(Some(path.into()), w, cx)
-                    },
-                )),
+                    }),
+                ),
             )
             .child(
-                btn_soft("empty", "Новый профиль", Some(I::FileText), p).on_click(cx.listener(
-                    |this, _, w, cx| {
-                        if !this.opening {
-                            this.pick_profile(Some(std::path::PathBuf::new()), w, cx)
-                        }
-                    },
-                )),
+                btn_soft(
+                    "empty",
+                    i18n::t("Новый профиль", "New Profile"),
+                    Some(I::FileText),
+                    p,
+                )
+                .on_click(cx.listener(|this, _, w, cx| {
+                    if !this.opening {
+                        this.pick_profile(Some(std::path::PathBuf::new()), w, cx)
+                    }
+                })),
             )
             .child(div().flex_1())
             .child(
-                btn_ghost("back", "Отмена", None, p).on_click(cx.listener(|this, _, _, cx| {
-                    this.file_input = None;
-                    this.notice.clear();
-                    cx.notify()
-                })),
+                btn_ghost("back", i18n::t("Отмена", "Cancel"), None, p).on_click(cx.listener(
+                    |this, _, _, cx| {
+                        this.file_input = None;
+                        this.notice.clear();
+                        cx.notify()
+                    },
+                )),
             );
 
         div()
@@ -332,7 +388,7 @@ impl Desktop {
                 files: true,
                 directories: false,
                 multiple: false,
-                prompt: Some("Выбрать профиль".into()),
+                prompt: Some(i18n::t("Выбрать профиль", "Select profile").into()),
             })
         });
         self.opening = true;
@@ -369,11 +425,19 @@ impl Desktop {
                 }
                 match result {
                     Some(Ok(_)) if this.model.dirty() || this.editor.is_some() => {
-                        this.notice = "Сначала завершите редактирование профиля".into()
+                        this.notice = i18n::t(
+                            "Сначала завершите редактирование профиля",
+                            "Finish editing the profile first",
+                        )
+                        .into()
                     }
                     Some(Ok(data)) => {
                         if let Err(error) = data.model.backup() {
-                            this.notice = format!("Профиль не открыт · {error}");
+                            this.notice = if i18n::is_en() {
+                                format!("Profile not opened · {error}")
+                            } else {
+                                format!("Профиль не открыт · {error}")
+                            };
                             cx.notify();
                             return;
                         }
@@ -401,7 +465,13 @@ impl Desktop {
                         this.target.update(cx, |s, cx| s.set_value("", window, cx));
                         this.switch(Tab::Apps)
                     }
-                    Some(Err(e)) => this.notice = format!("Профиль не открыт · {e}"),
+                    Some(Err(e)) => {
+                        this.notice = if i18n::is_en() {
+                            format!("Profile not opened · {e}")
+                        } else {
+                            format!("Профиль не открыт · {e}")
+                        }
+                    }
                     None => {}
                 }
                 cx.notify()

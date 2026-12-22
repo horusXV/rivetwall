@@ -28,7 +28,17 @@ fn format_bytes(bytes: u64) -> String {
     const MB: f64 = 1024.0 * 1024.0;
     const GB: f64 = 1024.0 * 1024.0 * 1024.0;
     let b = bytes as f64;
-    if b >= GB {
+    if i18n::is_en() {
+        if b >= GB {
+            format!("{:.2} GB", b / GB)
+        } else if b >= MB {
+            format!("{:.1} MB", b / MB)
+        } else if b >= KB {
+            format!("{:.1} KB", b / KB)
+        } else {
+            format!("{bytes} B")
+        }
+    } else if b >= GB {
         format!("{:.2} ГБ", b / GB)
     } else if b >= MB {
         format!("{:.1} МБ", b / MB)
@@ -46,7 +56,15 @@ fn format_speed(bps: u64) -> String {
     const KB: f64 = 1024.0;
     const MB: f64 = 1024.0 * 1024.0;
     let b = bps as f64;
-    if b >= MB {
+    if i18n::is_en() {
+        if b >= MB {
+            format!("{:.1}M/s", b / MB)
+        } else if b >= KB {
+            format!("{:.0}K/s", b / KB)
+        } else {
+            format!("{bps}B/s")
+        }
+    } else if b >= MB {
         format!("{:.1}М/с", b / MB)
     } else if b >= KB {
         format!("{:.0}К/с", b / KB)
@@ -368,9 +386,17 @@ impl Desktop {
         self.selection_anchor = None;
         self.drag_selecting = false;
         self.notice = if added > 0 {
-            format!("Добавлено приложений в профиль: {added}")
+            if i18n::is_en() {
+                format!("Apps added to profile: {added}")
+            } else {
+                format!("Добавлено приложений в профиль: {added}")
+            }
         } else {
-            "Все выбранные приложения уже есть в профиле".into()
+            i18n::t(
+                "Все выбранные приложения уже есть в профиле",
+                "All selected apps are already in the profile",
+            )
+            .into()
         };
     }
 
@@ -394,15 +420,28 @@ impl Desktop {
                 self.model.toggle_package(id, allowed);
             }
         }
-        let kind = if section == 1 {
-            "служб"
+        self.notice = if i18n::is_en() {
+            let kind = if section == 1 {
+                "services"
+            } else {
+                "UWP packages"
+            };
+            if allowed {
+                format!("Allowed {kind}: {}", ids.len())
+            } else {
+                format!("Revoked {kind}: {}", ids.len())
+            }
         } else {
-            "UWP-пакетов"
-        };
-        self.notice = if allowed {
-            format!("Разрешено {kind}: {}", ids.len())
-        } else {
-            format!("Снято разрешение у {kind}: {}", ids.len())
+            let kind = if section == 1 {
+                "служб"
+            } else {
+                "UWP-пакетов"
+            };
+            if allowed {
+                format!("Разрешено {kind}: {}", ids.len())
+            } else {
+                format!("Снято разрешение у {kind}: {}", ids.len())
+            }
         };
     }
 
@@ -417,9 +456,15 @@ impl Desktop {
             .p(px(3.))
             .rounded_lg()
             .bg(rgb(p.segment_bg));
-        for (i, name) in ["EXE", "Службы", "UWP", "Интерфейсы", "План WFP"]
-            .into_iter()
-            .enumerate()
+        for (i, name) in [
+            "EXE",
+            i18n::t("Службы", "Services"),
+            "UWP",
+            i18n::t("Интерфейсы", "Interfaces"),
+            i18n::t("План WFP", "WFP Plan"),
+        ]
+        .into_iter()
+        .enumerate()
         {
             let count = if i == 4 {
                 Some(plan_count)
@@ -444,11 +489,28 @@ impl Desktop {
         }
 
         let wfp_badge = match self.system.snapshot.as_ref().map(|s| s.wfp) {
-            Some(Ok(())) => status_badge("WFP доступен", p.green, p.green_soft, p.green_border),
-            Some(Err(e)) => {
-                status_badge(format!("WFP · ошибка {e}"), p.red, p.red_soft, p.red_border)
-            }
-            None => status_badge("Проверка WFP…", p.amber, p.amber_soft, p.amber_border),
+            Some(Ok(())) => status_badge(
+                i18n::t("WFP доступен", "WFP available"),
+                p.green,
+                p.green_soft,
+                p.green_border,
+            ),
+            Some(Err(e)) => status_badge(
+                if i18n::is_en() {
+                    format!("WFP · error {e}")
+                } else {
+                    format!("WFP · ошибка {e}")
+                },
+                p.red,
+                p.red_soft,
+                p.red_border,
+            ),
+            None => status_badge(
+                i18n::t("Проверка WFP…", "Checking WFP…"),
+                p.amber,
+                p.amber_soft,
+                p.amber_border,
+            ),
         };
 
         let controls = div()
@@ -467,21 +529,26 @@ impl Desktop {
             .child(wfp_badge);
 
         let section_hint = match self.system.section {
-            0 => {
-                "Запущенные сейчас программы Windows. Нажмите «Добавить», чтобы перенести EXE в профиль."
-            }
-            1 => {
-                "Системные службы Windows (Service SID). Позволяют точечно разрешать службы внутри svchost.exe."
-            }
-            2 => {
-                "Приложения из Microsoft Store (Package SID). Правила сохраняются даже после обновления пакетов."
-            }
-            3 => {
-                "Сетевые адаптеры Windows (Ethernet, Wi-Fi, VPN/Wintun, WSL2/Hyper-V) и их LUID для условий WFP."
-            }
-            _ => {
-                "Низкоуровневые фильтры Windows Filtering Platform (WFP), скомпилированные из текущего профиля."
-            }
+            0 => i18n::t(
+                "Запущенные сейчас программы Windows. Нажмите «Добавить», чтобы перенести EXE в профиль.",
+                "Currently running Windows programs. Click “Add” to add an EXE to the profile.",
+            ),
+            1 => i18n::t(
+                "Системные службы Windows (Service SID). Позволяют точечно разрешать службы внутри svchost.exe.",
+                "Windows system services (Service SID). Allows granularly allowing services inside svchost.exe.",
+            ),
+            2 => i18n::t(
+                "Приложения из Microsoft Store (Package SID). Правила сохраняются даже после обновления пакетов.",
+                "Microsoft Store apps (Package SID). Rules persist even after package updates.",
+            ),
+            3 => i18n::t(
+                "Сетевые адаптеры Windows (Ethernet, Wi-Fi, VPN/Wintun, WSL2/Hyper-V) и их LUID для условий WFP.",
+                "Windows network adapters (Ethernet, Wi-Fi, VPN/Wintun, WSL2/Hyper-V) and their LUIDs for WFP conditions.",
+            ),
+            _ => i18n::t(
+                "Низкоуровневые фильтры Windows Filtering Platform (WFP), скомпилированные из текущего профиля.",
+                "Low-level Windows Filtering Platform (WFP) filters compiled from the current profile.",
+            ),
         };
         let mut body = div()
             .flex()
@@ -511,12 +578,10 @@ impl Desktop {
 
         let rows = match self.system.items() {
             None => {
-                return body.child(
-                    div()
-                        .p_6()
-                        .text_color(rgb(p.text_muted))
-                        .child("Чтение локальных данных Windows…"),
-                );
+                return body.child(div().p_6().text_color(rgb(p.text_muted)).child(i18n::t(
+                    "Чтение локальных данных Windows…",
+                    "Reading local Windows data…",
+                )));
             }
             Some(Err(e)) => {
                 return body.child(div().p_6().text_color(rgb(p.red)).child(e.clone()));
@@ -667,7 +732,11 @@ impl Desktop {
                                     div()
                                         .id(("open-known", i))
                                         .cursor_pointer()
-                                        .child(count_pill("В профиле", p.accent, p.accent_soft))
+                                        .child(count_pill(
+                                            i18n::t("В профиле", "In profile"),
+                                            p.accent,
+                                            p.accent_soft,
+                                        ))
                                         .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| {
                                             cx.stop_propagation()
                                         })
@@ -678,18 +747,23 @@ impl Desktop {
                                         }))
                                         .into_any_element()
                                 } else {
-                                    btn_soft(("add-sys", i), "Добавить", Some(I::Plus), p)
-                                        .h(px(26.))
-                                        .px_2p5()
-                                        .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| {
-                                            cx.stop_propagation()
-                                        })
-                                        .on_click(cx.listener(move |this, _, window, cx| {
-                                            cx.stop_propagation();
-                                            this.choose_program(&path, window, cx);
-                                            cx.notify()
-                                        }))
-                                        .into_any_element()
+                                    btn_soft(
+                                        ("add-sys", i),
+                                        i18n::t("Добавить", "Add"),
+                                        Some(I::Plus),
+                                        p,
+                                    )
+                                    .h(px(26.))
+                                    .px_2p5()
+                                    .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| {
+                                        cx.stop_propagation()
+                                    })
+                                    .on_click(cx.listener(move |this, _, window, cx| {
+                                        cx.stop_propagation();
+                                        this.choose_program(&path, window, cx);
+                                        cx.notify()
+                                    }))
+                                    .into_any_element()
                                 }));
                         } else if section == 1 {
                             let svc_name = row.identity.clone();
@@ -710,7 +784,13 @@ impl Desktop {
                                                 cx.stop_propagation();
                                                 this.model.toggle_service(&svc_name, !allowed);
                                                 this.notice = if !allowed {
-                                                    format!("Служба разрешена: {svc_name}")
+                                                    if i18n::is_en() {
+                                                        format!("Service allowed: {svc_name}")
+                                                    } else {
+                                                        format!("Служба разрешена: {svc_name}")
+                                                    }
+                                                } else if i18n::is_en() {
+                                                    format!("Service revoked: {svc_name}")
                                                 } else {
                                                     format!("Служба снята: {svc_name}")
                                                 };
@@ -737,9 +817,17 @@ impl Desktop {
                                                 cx.stop_propagation();
                                                 this.model.toggle_package(&pkg_name, !allowed);
                                                 this.notice = if !allowed {
-                                                    "UWP-пакет разрешён".into()
+                                                    i18n::t(
+                                                        "UWP-пакет разрешён",
+                                                        "UWP package allowed",
+                                                    )
+                                                    .into()
                                                 } else {
-                                                    "Разрешение UWP-пакета снято".into()
+                                                    i18n::t(
+                                                        "Разрешение UWP-пакета снято",
+                                                        "UWP package permission revoked",
+                                                    )
+                                                    .into()
                                                 };
                                                 cx.notify()
                                             })),
@@ -759,7 +847,7 @@ impl Desktop {
                                     menu = menu
                                         .item(command(
                                             &owner,
-                                            "Открыть в профиле",
+                                            i18n::t("Открыть в профиле", "Open in profile"),
                                             I::AppWindow,
                                             move |this, w, cx| {
                                                 this.choose_program(&path, w, cx);
@@ -767,29 +855,35 @@ impl Desktop {
                                         ))
                                         .item(command(
                                             &owner,
-                                            "Создать правило…",
+                                            i18n::t("Создать правило…", "Create rule…"),
                                             I::Plus,
                                             move |this, w, cx| this.draft_for(&file, None, w, cx),
                                         ))
                                         .item(menus::reveal(identity.clone()))
                                         .separator();
                                 }
-                                menu.item(copy("Копировать название", name.clone()))
-                                    .item(copy(
-                                        [
-                                            "Копировать путь",
-                                            "Копировать имя службы",
+                                menu.item(copy(
+                                    i18n::t("Копировать название", "Copy name"),
+                                    name.clone(),
+                                ))
+                                .item(copy(
+                                    [
+                                        i18n::t("Копировать путь", "Copy path"),
+                                        i18n::t("Копировать имя службы", "Copy service name"),
+                                        i18n::t(
                                             "Копировать семейство пакета",
-                                        ][section],
-                                        identity.clone(),
-                                    ))
-                                    .separator()
-                                    .item(command(
-                                        &owner,
-                                        "Обновить (F5)",
-                                        I::RefreshCw,
-                                        |this, _, cx| this.refresh(cx),
-                                    ))
+                                            "Copy package family",
+                                        ),
+                                    ][section],
+                                    identity.clone(),
+                                ))
+                                .separator()
+                                .item(command(
+                                    &owner,
+                                    i18n::t("Обновить (F5)", "Refresh (F5)"),
+                                    I::RefreshCw,
+                                    |this, _, cx| this.refresh(cx),
+                                ))
                             })
                             .into_any_element(),
                         )
@@ -822,7 +916,11 @@ impl Desktop {
                 div().flex().items_center().gap_1p5().child(
                     btn_primary(
                         "sys-bulk-add",
-                        format!("Добавить в профиль ({sys_selected})"),
+                        if i18n::is_en() {
+                            format!("Add to profile ({sys_selected})")
+                        } else {
+                            format!("Добавить в профиль ({sys_selected})")
+                        },
                         Some(I::Plus),
                         p,
                     )
@@ -840,7 +938,11 @@ impl Desktop {
                     .child(
                         btn_primary(
                             "sys-bulk-allow",
-                            format!("Разрешить ({sys_selected})"),
+                            if i18n::is_en() {
+                                format!("Allow ({sys_selected})")
+                            } else {
+                                format!("Разрешить ({sys_selected})")
+                            },
                             Some(I::Check),
                             p,
                         )
@@ -853,7 +955,11 @@ impl Desktop {
                     .child(
                         btn_soft(
                             "sys-bulk-block",
-                            format!("Запретить ({sys_selected})"),
+                            if i18n::is_en() {
+                                format!("Block ({sys_selected})")
+                            } else {
+                                format!("Запретить ({sys_selected})")
+                            },
                             Some(I::Ban),
                             p,
                         )
@@ -888,22 +994,35 @@ impl Desktop {
                                     .text_size(px(12.5))
                                     .font_weight(FontWeight::SEMIBOLD)
                                     .text_color(rgb(p.accent))
-                                    .child(format!("Выбрано: {sys_selected}")),
+                                    .child(if i18n::is_en() {
+                                        format!("Selected: {sys_selected}")
+                                    } else {
+                                        format!("Выбрано: {sys_selected}")
+                                    }),
                             )
-                            .child(btn_ghost("sys-bulk-all", "Выбрать все", None, p).on_click(
-                                cx.listener(|this, _, _, cx| {
-                                    this.select_all_visible_sys(cx);
-                                    cx.notify();
-                                }),
-                            ))
-                            .child(btn_ghost("sys-bulk-clear", "Снять", None, p).on_click(
-                                cx.listener(|this, _, _, cx| {
-                                    this.selected_sys.clear();
-                                    this.selection_anchor = None;
-                                    this.drag_selecting = false;
-                                    cx.notify();
-                                }),
-                            )),
+                            .child(
+                                btn_ghost(
+                                    "sys-bulk-all",
+                                    i18n::t("Выбрать все", "Select all"),
+                                    None,
+                                    p,
+                                )
+                                .on_click(cx.listener(
+                                    |this, _, _, cx| {
+                                        this.select_all_visible_sys(cx);
+                                        cx.notify();
+                                    },
+                                )),
+                            )
+                            .child(
+                                btn_ghost("sys-bulk-clear", i18n::t("Снять", "Clear"), None, p)
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.selected_sys.clear();
+                                        this.selection_anchor = None;
+                                        this.drag_selecting = false;
+                                        cx.notify();
+                                    })),
+                            ),
                     )
                     .child(actions),
             );
@@ -917,7 +1036,10 @@ impl Desktop {
         use rivet_windows::tcp::TcpState;
         let p = self.palette();
         let Some(snapshot) = &self.system.snapshot else {
-            return div().p_6().text_color(rgb(p.text_muted)).child("Загрузка…");
+            return div()
+                .p_6()
+                .text_color(rgb(p.text_muted))
+                .child(i18n::t("Загрузка…", "Loading…"));
         };
         let rows = match &snapshot.connections {
             Ok(rows) => rows,
@@ -971,13 +1093,13 @@ impl Desktop {
                         .path
                         .as_deref()
                         .map(basename)
-                        .unwrap_or("система")
+                        .unwrap_or(i18n::t("система", "system"))
                         .to_lowercase();
                     let nb = rb
                         .path
                         .as_deref()
                         .map(basename)
-                        .unwrap_or("система")
+                        .unwrap_or(i18n::t("система", "system"))
                         .to_lowercase();
                     na.cmp(&nb).then_with(|| ra.pid.cmp(&rb.pid))
                 }
@@ -1013,13 +1135,13 @@ impl Desktop {
             .rounded_lg()
             .bg(rgb(p.segment_bg));
         for (idx, (f, label)) in [
-            (ConnFilter::All, "Все"),
-            (ConnFilter::Established, "Активные"),
-            (ConnFilter::Listening, "Слушают"),
+            (ConnFilter::All, i18n::t("Все", "All")),
+            (ConnFilter::Established, i18n::t("Активные", "Active")),
+            (ConnFilter::Listening, i18n::t("Слушают", "Listening")),
             (ConnFilter::Tcp, "TCP"),
             (ConnFilter::Udp, "UDP"),
             (ConnFilter::Wan, "WAN"),
-            (ConnFilter::Local, "Локальные"),
+            (ConnFilter::Local, i18n::t("Локальные", "Local")),
         ]
         .into_iter()
         .enumerate()
@@ -1066,17 +1188,24 @@ impl Desktop {
                 },
             )
             .child(count_pill(
-                format!(
-                    "Всего: {} · Актив.: {estab_total} · Слуш.: {listen_total}",
-                    rows.len()
-                ),
+                if i18n::is_en() {
+                    format!(
+                        "Total: {} · Active: {estab_total} · Listen: {listen_total}",
+                        rows.len()
+                    )
+                } else {
+                    format!(
+                        "Всего: {} · Актив.: {estab_total} · Слуш.: {listen_total}",
+                        rows.len()
+                    )
+                },
                 p.text_secondary,
                 p.surface_alt,
             ))
             .child(
                 Button::new("conn-cols")
                     .small()
-                    .label("Столбцы ▾")
+                    .label(i18n::t("Столбцы ▾", "Columns ▾"))
                     .dropdown_menu(move |menu, _, _| {
                         let chk = |on: bool, name: &str| {
                             if on {
@@ -1097,7 +1226,7 @@ impl Desktop {
                         ))
                         .item(command(
                             &cols_owner,
-                            chk(cols.conn_proto, "Протокол"),
+                            chk(cols.conn_proto, i18n::t("Протокол", "Protocol")),
                             I::Network,
                             |d, _, cx| {
                                 d.settings.columns.conn_proto = !d.settings.columns.conn_proto;
@@ -1107,7 +1236,7 @@ impl Desktop {
                         ))
                         .item(command(
                             &cols_owner,
-                            chk(cols.conn_state, "Состояние"),
+                            chk(cols.conn_state, i18n::t("Состояние", "State")),
                             I::ListChecks,
                             |d, _, cx| {
                                 d.settings.columns.conn_state = !d.settings.columns.conn_state;
@@ -1117,7 +1246,7 @@ impl Desktop {
                         ))
                         .item(command(
                             &cols_owner,
-                            chk(cols.conn_local, "Локальный адрес"),
+                            chk(cols.conn_local, i18n::t("Локальный адрес", "Local address")),
                             I::Network,
                             |d, _, cx| {
                                 d.settings.columns.conn_local = !d.settings.columns.conn_local;
@@ -1127,7 +1256,10 @@ impl Desktop {
                         ))
                         .item(command(
                             &cols_owner,
-                            chk(cols.conn_remote, "Удалённый адрес"),
+                            chk(
+                                cols.conn_remote,
+                                i18n::t("Удалённый адрес", "Remote address"),
+                            ),
                             I::Network,
                             |d, _, cx| {
                                 d.settings.columns.conn_remote = !d.settings.columns.conn_remote;
@@ -1137,7 +1269,10 @@ impl Desktop {
                         ))
                         .item(command(
                             &cols_owner,
-                            chk(cols.conn_speed, "Скорость (↓ / ↑)"),
+                            chk(
+                                cols.conn_speed,
+                                i18n::t("Скорость (↓ / ↑)", "Speed (↓ / ↑)"),
+                            ),
                             I::ArrowDownUp,
                             |d, _, cx| {
                                 d.settings.columns.conn_speed = !d.settings.columns.conn_speed;
@@ -1147,7 +1282,7 @@ impl Desktop {
                         ))
                         .item(command(
                             &cols_owner,
-                            chk(cols.conn_traffic, "Общий трафик"),
+                            chk(cols.conn_traffic, i18n::t("Общий трафик", "Total traffic")),
                             I::Download,
                             |d, _, cx| {
                                 d.settings.columns.conn_traffic = !d.settings.columns.conn_traffic;
@@ -1157,7 +1292,7 @@ impl Desktop {
                         ))
                         .item(command(
                             &cols_owner,
-                            chk(cols.conn_zone, "Зона сети"),
+                            chk(cols.conn_zone, i18n::t("Зона сети", "Network zone")),
                             I::Shield,
                             |d, _, cx| {
                                 d.settings.columns.conn_zone = !d.settings.columns.conn_zone;
@@ -1167,7 +1302,7 @@ impl Desktop {
                         ))
                         .item(command(
                             &cols_owner,
-                            chk(cols.conn_policy, "Политика"),
+                            chk(cols.conn_policy, i18n::t("Политика", "Policy")),
                             I::Shield,
                             |d, _, cx| {
                                 d.settings.columns.conn_policy = !d.settings.columns.conn_policy;
@@ -1239,9 +1374,11 @@ impl Desktop {
                                 direction: Direction::Out,
                             });
                             if d.action == Action::Allow {
-                                count_pill("Разреш.", p.green, p.green_soft).into_any_element()
+                                count_pill(i18n::t("Разреш.", "Allow"), p.green, p.green_soft)
+                                    .into_any_element()
                             } else {
-                                count_pill("Блок", p.red, p.red_soft).into_any_element()
+                                count_pill(i18n::t("Блок", "Block"), p.red, p.red_soft)
+                                    .into_any_element()
                             }
                         } else {
                             div()
@@ -1373,7 +1510,7 @@ impl Desktop {
                                     row.path
                                         .as_deref()
                                         .map(basename)
-                                        .unwrap_or("Система")
+                                        .unwrap_or(i18n::t("Система", "System"))
                                         .to_owned(),
                                 )
                                 .text_size(px(12.))
@@ -1478,7 +1615,7 @@ impl Desktop {
                                         let file = path.clone();
                                         menu = menu.item(command(
                                             &owner,
-                                            "Проверить адрес",
+                                            i18n::t("Проверить адрес", "Check address"),
                                             I::Network,
                                             move |this, w, cx| {
                                                 this.inspect_flow = Some((path.clone(), addr));
@@ -1492,7 +1629,10 @@ impl Desktop {
                                         {
                                             menu = menu.item(command(
                                                 &owner,
-                                                "Создать правило для адреса…",
+                                                i18n::t(
+                                                    "Создать правило для адреса…",
+                                                    "Create rule for address…",
+                                                ),
                                                 I::Plus,
                                                 move |this, w, cx| {
                                                     this.draft_for(&file, Some(addr), w, cx)
@@ -1502,23 +1642,41 @@ impl Desktop {
                                         menu = menu.separator();
                                     }
                                     menu = menu
-                                        .item(copy("Копировать удалённый IP", addr.ip().to_string()))
-                                        .item(copy("Копировать IP и порт", addr.to_string()));
+                                        .item(copy(
+                                            i18n::t("Копировать удалённый IP", "Copy remote IP"),
+                                            addr.ip().to_string(),
+                                        ))
+                                        .item(copy(
+                                            i18n::t("Копировать IP и порт", "Copy IP and port"),
+                                            addr.to_string(),
+                                        ));
                                 } else if state == TcpState::Udp
                                     && let Some(file) = path.clone()
                                 {
                                     menu = menu.item(command(
                                         &owner,
-                                        "Правило для локального порта UDP…",
+                                        i18n::t(
+                                            "Правило для локального порта UDP…",
+                                            "Rule for local UDP port…",
+                                        ),
                                         I::Plus,
                                         move |d, w, cx| d.draft_udp(&file, local.port(), w, cx),
                                     ));
                                 }
                                 if let Some(file) = path.clone() {
-                                    menu = menu.item(copy("Копировать путь EXE", file));
+                                    menu = menu.item(copy(
+                                        i18n::t("Копировать путь EXE", "Copy EXE path"),
+                                        file,
+                                    ));
                                 }
-                                menu.item(copy("Копировать локальный адрес", local.to_string()))
-                                    .item(copy("Копировать PID", pid.to_string()))
+                                menu.item(copy(
+                                    i18n::t("Копировать локальный адрес", "Copy local address"),
+                                    local.to_string(),
+                                ))
+                                .item(copy(
+                                    i18n::t("Копировать PID", "Copy PID"),
+                                    pid.to_string(),
+                                ))
                             })
                             .into_any_element(),
                         )
@@ -1553,7 +1711,14 @@ impl Desktop {
                     .child(
                         cell(
                             150.,
-                            hdr_label(&format!("Приложение · {count}"), ConnSort::App),
+                            hdr_label(
+                                &if i18n::is_en() {
+                                    format!("App · {count}")
+                                } else {
+                                    format!("Приложение · {count}")
+                                },
+                                ConnSort::App,
+                            ),
                         )
                         .id("conn-hdr-app")
                         .cursor_pointer()
@@ -1585,26 +1750,37 @@ impl Desktop {
                                 })),
                         )
                     })
-                    .when(c.conn_proto, |h| h.child(cell(52., "Прот.")))
+                    .when(c.conn_proto, |h| {
+                        h.child(cell(52., i18n::t("Прот.", "Proto")))
+                    })
                     .when(c.conn_state, |h| {
                         h.child(
-                            cell(76., hdr_label("Состояние", ConnSort::State))
-                                .id("conn-hdr-state")
-                                .cursor_pointer()
-                                .hover(move |s| s.text_color(rgb(p.text)))
-                                .on_click(cx.listener(|d, _, _, cx| {
-                                    if d.conn_sort == ConnSort::State {
-                                        d.conn_sort_desc = !d.conn_sort_desc;
-                                    } else {
-                                        d.conn_sort = ConnSort::State;
-                                        d.conn_sort_desc = false;
-                                    }
-                                    cx.notify()
-                                })),
+                            cell(
+                                76.,
+                                hdr_label(i18n::t("Состояние", "State"), ConnSort::State),
+                            )
+                            .id("conn-hdr-state")
+                            .cursor_pointer()
+                            .hover(move |s| s.text_color(rgb(p.text)))
+                            .on_click(cx.listener(|d, _, _, cx| {
+                                if d.conn_sort == ConnSort::State {
+                                    d.conn_sort_desc = !d.conn_sort_desc;
+                                } else {
+                                    d.conn_sort = ConnSort::State;
+                                    d.conn_sort_desc = false;
+                                }
+                                cx.notify()
+                            })),
                         )
                     })
                     .when(c.conn_local, |h| {
-                        h.child(div().flex_1().min_w_0().truncate().child("Локальный адрес"))
+                        h.child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .truncate()
+                                .child(i18n::t("Локальный адрес", "Local address")),
+                        )
                     })
                     .when(c.conn_remote, |h| {
                         h.child(
@@ -1615,7 +1791,10 @@ impl Desktop {
                                 .truncate()
                                 .cursor_pointer()
                                 .hover(move |s| s.text_color(rgb(p.text)))
-                                .child(hdr_label("Удалённый адрес", ConnSort::Remote))
+                                .child(hdr_label(
+                                    i18n::t("Удалённый адрес", "Remote address"),
+                                    ConnSort::Remote,
+                                ))
                                 .on_click(cx.listener(|d, _, _, cx| {
                                     if d.conn_sort == ConnSort::Remote {
                                         d.conn_sort_desc = !d.conn_sort_desc;
@@ -1629,43 +1808,54 @@ impl Desktop {
                     })
                     .when(c.conn_speed, |h| {
                         h.child(
-                            cell(104., hdr_label("Скорость ↓/↑", ConnSort::Speed))
-                                .id("conn-hdr-speed")
-                                .cursor_pointer()
-                                .hover(move |s| s.text_color(rgb(p.text)))
-                                .on_click(cx.listener(|d, _, _, cx| {
-                                    if d.conn_sort == ConnSort::Speed {
-                                        d.conn_sort_desc = !d.conn_sort_desc;
-                                    } else {
-                                        d.conn_sort = ConnSort::Speed;
-                                        d.conn_sort_desc = true;
-                                    }
-                                    cx.notify()
-                                })),
+                            cell(
+                                104.,
+                                hdr_label(i18n::t("Скорость ↓/↑", "Speed ↓/↑"), ConnSort::Speed),
+                            )
+                            .id("conn-hdr-speed")
+                            .cursor_pointer()
+                            .hover(move |s| s.text_color(rgb(p.text)))
+                            .on_click(cx.listener(|d, _, _, cx| {
+                                if d.conn_sort == ConnSort::Speed {
+                                    d.conn_sort_desc = !d.conn_sort_desc;
+                                } else {
+                                    d.conn_sort = ConnSort::Speed;
+                                    d.conn_sort_desc = true;
+                                }
+                                cx.notify()
+                            })),
                         )
                     })
                     .when(c.conn_traffic, |h| {
                         h.child(
-                            cell(64., hdr_label("Трафик", ConnSort::Traffic))
-                                .id("conn-hdr-traffic")
-                                .cursor_pointer()
-                                .hover(move |s| s.text_color(rgb(p.text)))
-                                .on_click(cx.listener(|d, _, _, cx| {
-                                    if d.conn_sort == ConnSort::Traffic {
-                                        d.conn_sort_desc = !d.conn_sort_desc;
-                                    } else {
-                                        d.conn_sort = ConnSort::Traffic;
-                                        d.conn_sort_desc = true;
-                                    }
-                                    cx.notify()
-                                })),
+                            cell(
+                                64.,
+                                hdr_label(i18n::t("Трафик", "Traffic"), ConnSort::Traffic),
+                            )
+                            .id("conn-hdr-traffic")
+                            .cursor_pointer()
+                            .hover(move |s| s.text_color(rgb(p.text)))
+                            .on_click(cx.listener(|d, _, _, cx| {
+                                if d.conn_sort == ConnSort::Traffic {
+                                    d.conn_sort_desc = !d.conn_sort_desc;
+                                } else {
+                                    d.conn_sort = ConnSort::Traffic;
+                                    d.conn_sort_desc = true;
+                                }
+                                cx.notify()
+                            })),
                         )
                     })
-                    .when(c.conn_zone, |h| h.child(cell(52., "Зона")))
-                    .when(c.conn_policy, |h| h.child(cell(68., "Политика"))),
+                    .when(c.conn_zone, |h| h.child(cell(52., i18n::t("Зона", "Zone"))))
+                    .when(c.conn_policy, |h| {
+                        h.child(cell(68., i18n::t("Политика", "Policy")))
+                    }),
             )
             .when(count == 0, |v| {
-                v.child(div().p_4().child("Нет соединений по этому запросу"))
+                v.child(div().p_4().child(i18n::t(
+                    "Нет соединений по этому запросу",
+                    "No connections matching this query",
+                )))
             })
             .child(scroll_list(list, &self.scroll.tcp))
             .when_some(selected_conn, |card, r| {
@@ -1750,9 +1940,9 @@ impl Desktop {
                                 .when_some(verdict_text, |bar, (allow, reason)| {
                                     bar.child(status_badge(
                                         if allow {
-                                            "Разрешено"
+                                            i18n::t("Разрешено", "Allowed")
                                         } else {
-                                            "Блок"
+                                            i18n::t("Блок", "Blocked")
                                         },
                                         if allow { p.green } else { p.red },
                                         if allow { p.green_soft } else { p.red_soft },
@@ -1769,21 +1959,35 @@ impl Desktop {
                                     |bar, (path, addr)| {
                                         let p_check = path.clone();
                                         bar.child(
-                                            btn_soft("conn-check", "Проверить", Some(I::Search), p)
-                                                .on_click(cx.listener(move |d, _, w, cx| {
+                                            btn_soft(
+                                                "conn-check",
+                                                i18n::t("Проверить", "Check"),
+                                                Some(I::Search),
+                                                p,
+                                            )
+                                            .on_click(
+                                                cx.listener(move |d, _, w, cx| {
                                                     d.inspect_flow = Some((p_check.clone(), addr));
                                                     d.udp = false;
                                                     d.inbound = false;
                                                     d.clear_search(w, cx);
                                                     d.switch(Tab::Test);
                                                     cx.notify()
-                                                })),
+                                                }),
+                                            ),
                                         )
                                         .child(
-                                            btn_soft("conn-rule", "Правило…", Some(I::Plus), p)
-                                                .on_click(cx.listener(move |d, _, w, cx| {
+                                            btn_soft(
+                                                "conn-rule",
+                                                i18n::t("Правило…", "Rule…"),
+                                                Some(I::Plus),
+                                                p,
+                                            )
+                                            .on_click(
+                                                cx.listener(move |d, _, w, cx| {
                                                     d.draft_for(&path, Some(addr), w, cx);
-                                                })),
+                                                }),
+                                            ),
                                         )
                                     },
                                 )
@@ -1794,13 +1998,15 @@ impl Desktop {
                                     }),
                                 )),
                         )
-                        .child(
-                            div().truncate().text_color(rgb(p.text)).child(
-                                r.path.clone().unwrap_or_else(|| {
-                                    "Системный процесс (путь недоступен)".into()
-                                }),
-                            ),
-                        )
+                        .child(div().truncate().text_color(rgb(p.text)).child(
+                            r.path.clone().unwrap_or_else(|| {
+                                i18n::t(
+                                    "Системный процесс (путь недоступен)",
+                                    "System process (path unavailable)",
+                                )
+                                .into()
+                            }),
+                        ))
                         .child(
                             div()
                                 .flex()
@@ -1809,7 +2015,13 @@ impl Desktop {
                                 .font_family("Consolas")
                                 .child(match remote_opt {
                                     Some(rem) => format!("{local} → {rem}"),
-                                    None => format!("{local} (прослушивание)"),
+                                    None => {
+                                        if i18n::is_en() {
+                                            format!("{local} (listening)")
+                                        } else {
+                                            format!("{local} (прослушивание)")
+                                        }
+                                    }
                                 })
                                 .when_some(
                                     remote_opt.filter(|a| !a.ip().is_unspecified()),
@@ -1827,7 +2039,11 @@ impl Desktop {
                                                     )
                                                     .child(format!(
                                                         "{} · {}",
-                                                        info.country_ru(),
+                                                        if i18n::is_en() {
+                                                            info.country.as_str()
+                                                        } else {
+                                                            info.country_ru()
+                                                        },
                                                         info.hosting_label()
                                                     )),
                                                 None if self.log_ip_pending.contains(&ip) => {
@@ -1860,7 +2076,10 @@ impl Desktop {
                         .border_color(rgb(p.border_subtle))
                         .text_size(px(12.))
                         .text_color(rgb(p.text_muted))
-                        .child("Все TCP-соединения (ESTAB, LISTEN, TIME_WAIT и др.) и открытые UDP-порты с зоной сети и вердиктом политики. Клик открывает подробности и IPCheck."),
+                        .child(i18n::t(
+                            "Все TCP-соединения (ESTAB, LISTEN, TIME_WAIT и др.) и открытые UDP-порты с зоной сети и вердиктом политики. Клик открывает подробности и IPCheck.",
+                            "All TCP connections (ESTAB, LISTEN, TIME_WAIT, etc.) and open UDP ports with network zone and policy verdict. Click to view details and IPCheck.",
+                        )),
                 )
             })
             .child(card)
@@ -1870,12 +2089,12 @@ impl Desktop {
         let p = self.palette();
         let items = match self.system.snapshot.as_ref().map(|s| &s.interfaces) {
             None => {
-                return list_area(p).child(
-                    div()
-                        .p_6()
-                        .text_color(rgb(p.text_muted))
-                        .child("Чтение сетевых интерфейсов Windows…"),
-                );
+                return list_area(p).child(div().p_6().text_color(rgb(p.text_muted)).child(
+                    i18n::t(
+                        "Чтение сетевых интерфейсов Windows…",
+                        "Reading Windows network interfaces…",
+                    ),
+                ));
             }
             Some(Err(e)) => {
                 return list_area(p).child(div().p_6().text_color(rgb(p.red)).child(e.clone()));
@@ -1928,9 +2147,18 @@ impl Desktop {
                                         .w(px(96.))
                                         .flex_shrink_0()
                                         .child(if it.up {
-                                            status_badge("Активен", p.green, p.green_soft, p.green_border)
+                                            status_badge(
+                                                i18n::t("Активен", "Active"),
+                                                p.green,
+                                                p.green_soft,
+                                                p.green_border,
+                                            )
                                         } else {
-                                            count_pill("Отключён", p.text_muted, p.surface_alt)
+                                            count_pill(
+                                                i18n::t("Отключён", "Disabled"),
+                                                p.text_muted,
+                                                p.surface_alt,
+                                            )
                                         }),
                                 )
                                 .child(
@@ -1975,9 +2203,15 @@ impl Desktop {
                                             cx.write_to_clipboard(
                                                 gpui::ClipboardItem::new_string(luid_copy.clone()),
                                             );
-                                            d.notice = format!(
-                                                "LUID интерфейса «{alias_copy}» скопирован: {luid_copy}"
-                                            );
+                                            d.notice = if i18n::is_en() {
+                                                format!(
+                                                    "Interface “{alias_copy}” LUID copied: {luid_copy}"
+                                                )
+                                            } else {
+                                                format!(
+                                                    "LUID интерфейса «{alias_copy}» скопирован: {luid_copy}"
+                                                )
+                                            };
                                             cx.notify();
                                         })),
                                 )
@@ -2001,10 +2235,18 @@ impl Desktop {
                     .bg(rgb(p.surface_alt))
                     .text_size(px(12.))
                     .text_color(rgb(p.text_secondary))
-                    .child(cell(96., "Статус"))
-                    .child(div().flex_1().min_w_0().child("Интерфейс и адаптер"))
-                    .child(cell(100., "Тип"))
-                    .child(cell(154., "LUID (клик — копировать)")),
+                    .child(cell(96., i18n::t("Статус", "Status")))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .child(i18n::t("Интерфейс и адаптер", "Interface and adapter")),
+                    )
+                    .child(cell(100., i18n::t("Тип", "Type")))
+                    .child(cell(
+                        154.,
+                        i18n::t("LUID (клик — копировать)", "LUID (click to copy)"),
+                    )),
             )
             .child(scroll_list(list, &self.scroll.interfaces))
     }
@@ -2064,9 +2306,19 @@ impl Desktop {
                                         .text_color(rgb(p.text_secondary)),
                                 )
                                 .child(div().w(px(112.)).flex().items_center().child(if allow {
-                                    status_badge("Разрешить", p.green, p.green_soft, p.green_border)
+                                    status_badge(
+                                        i18n::t("Разрешить", "Allow"),
+                                        p.green,
+                                        p.green_soft,
+                                        p.green_border,
+                                    )
                                 } else {
-                                    status_badge("Блокировать", p.red, p.red_soft, p.red_border)
+                                    status_badge(
+                                        i18n::t("Блокировать", "Block"),
+                                        p.red,
+                                        p.red_soft,
+                                        p.red_border,
+                                    )
                                 }))
                                 .child(
                                     div()
@@ -2085,9 +2337,18 @@ impl Desktop {
                                 .context_menu(move |menu, _, _| {
                                     menu.min_w(px(236.))
                                         .label(layer.to_owned())
-                                        .item(copy("Копировать GUID фильтра", key.clone()))
-                                        .item(copy("Копировать условия", summary.clone()))
-                                        .item(copy("Копировать источник", source.clone()))
+                                        .item(copy(
+                                            i18n::t("Копировать GUID фильтра", "Copy filter GUID"),
+                                            key.clone(),
+                                        ))
+                                        .item(copy(
+                                            i18n::t("Копировать условия", "Copy conditions"),
+                                            summary.clone(),
+                                        ))
+                                        .item(copy(
+                                            i18n::t("Копировать источник", "Copy source"),
+                                            source.clone(),
+                                        ))
                                 })
                                 .into_any_element(),
                         )
@@ -2111,9 +2372,9 @@ impl Desktop {
                 self.clear_search(w, cx);
                 self.switch(Tab::Apps);
                 self.notice = if size == self.model.doc.apps.len() {
-                    "Уже в профиле"
+                    i18n::t("Уже в профиле", "Already in profile")
                 } else {
-                    "Добавлено в профиль"
+                    i18n::t("Добавлено в профиль", "Added to profile")
                 }
                 .into();
             }

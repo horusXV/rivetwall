@@ -90,11 +90,11 @@ impl Desktop {
                         .font_weight(FontWeight::SEMIBOLD)
                         .text_color(rgb(if filtering { p.green } else { p.text }))
                         .child(if !self.status_known {
-                            "Статус неизвестен"
+                            i18n::t("Статус неизвестен", "Status unknown")
                         } else if filtering {
-                            "Защита активна"
+                            i18n::t("Защита активна", "Protection active")
                         } else {
-                            "Защита отключена"
+                            i18n::t("Защита отключена", "Protection disabled")
                         }),
                 ),
             )
@@ -104,14 +104,14 @@ impl Desktop {
                     .text_color(rgb(p.text_muted))
                     .child(if filtering {
                         if self.persistent {
-                            "Постоянный режим (WFP)"
+                            i18n::t("Постоянный режим (WFP)", "Persistent mode (WFP)")
                         } else {
-                            "До перезагрузки"
+                            i18n::t("До перезагрузки", "Until reboot")
                         }
                     } else if self.status_known {
-                        "Фильтры Rivetwall выключены"
+                        i18n::t("Фильтры Rivetwall выключены", "Rivetwall filters are off")
                     } else {
-                        "Нужны права администратора"
+                        i18n::t("Нужны права администратора", "Administrator rights required")
                     }),
             )
             .child(
@@ -121,15 +121,29 @@ impl Desktop {
                     .items_center()
                     .when(filtering, |d| {
                         d.child(
-                            btn_danger("shield-toggle", "Отключить защиту", None, p)
+                            btn_danger(
+                                "shield-toggle",
+                                i18n::t("Отключить защиту", "Disable protection"),
+                                None,
+                                p,
+                            )
                                 .flex_1()
                                 .on_click(cx.listener(|this, _, w, cx| {
                                     if this.settings.confirm_protection_toggle {
                                         let answer = w.prompt(
                                             gpui::PromptLevel::Warning,
-                                            "Отключить защиту Rivetwall?",
-                                            Some("Все фильтры Rivetwall будут удалены из WFP, и приложения получат свободный доступ к сети."),
-                                            &["Отключить", "Отмена"],
+                                            i18n::t(
+                                                "Отключить защиту Rivetwall?",
+                                                "Disable Rivetwall protection?",
+                                            ),
+                                            Some(i18n::t(
+                                                "Все фильтры Rivetwall будут удалены из WFP, и приложения получат свободный доступ к сети.",
+                                                "All Rivetwall filters will be removed from WFP, and apps will have unrestricted network access.",
+                                            )),
+                                            &[
+                                                i18n::t("Отключить", "Disable"),
+                                                i18n::t("Отмена", "Cancel"),
+                                            ],
                                             cx,
                                         );
                                         cx.spawn(async move |view, cx| {
@@ -150,7 +164,12 @@ impl Desktop {
                     })
                     .when(!filtering, |d| {
                         d.child(
-                            btn_primary("shield-toggle", "Включить защиту", None, p)
+                            btn_primary(
+                                "shield-toggle",
+                                i18n::t("Включить защиту", "Enable protection"),
+                                None,
+                                p,
+                            )
                                 .px_1()
                                 .flex_1()
                                 .on_click(
@@ -162,13 +181,16 @@ impl Desktop {
                                 move |menu, _, _| {
                                     menu.item(command(
                                         &owner,
-                                        "Постоянно (как simplewall)",
+                                        i18n::t(
+                                            "Постоянно (как simplewall)",
+                                            "Persistent (like simplewall)",
+                                        ),
                                         I::Shield,
                                         |d, w, cx| d.request_protection(true, w, cx),
                                     ))
                                     .item(command(
                                         &owner,
-                                        "До перезагрузки",
+                                        i18n::t("До перезагрузки", "Until reboot"),
                                         I::FileClock,
                                         |d, w, cx| d.request_protection(false, w, cx),
                                     ))
@@ -179,23 +201,48 @@ impl Desktop {
             );
 
         let nav_items: [(Tab, I, &'static str, Option<usize>); 7] = [
-            (Tab::Apps, I::AppWindow, "Приложения", Some(apps_count)),
-            (Tab::Rules, I::ListChecks, "Правила", Some(rules_count)),
+            (
+                Tab::Apps,
+                I::AppWindow,
+                i18n::t("Приложения", "Apps"),
+                Some(apps_count),
+            ),
+            (
+                Tab::Rules,
+                I::ListChecks,
+                i18n::t("Правила", "Rules"),
+                Some(rules_count),
+            ),
             (
                 Tab::Log,
                 I::FileText,
-                "Журнал блокировок",
+                i18n::t("Журнал блокировок", "Block Log"),
                 (log_count > 0).then_some(log_count),
             ),
             (
                 Tab::Packets,
                 I::Layers,
-                "Лог пакетов",
+                i18n::t("Лог пакетов", "Packet Log"),
                 (packet_count > 0).then_some(packet_count),
             ),
-            (Tab::Connections, I::Network, "Соединения", None),
-            (Tab::Windows, I::Monitor, "Обзор системы", win_count),
-            (Tab::Test, I::Search, "Проверка доступа", None),
+            (
+                Tab::Connections,
+                I::Network,
+                i18n::t("Соединения", "Connections"),
+                None,
+            ),
+            (
+                Tab::Windows,
+                I::Monitor,
+                i18n::t("Обзор системы", "System Overview"),
+                win_count,
+            ),
+            (
+                Tab::Test,
+                I::Search,
+                i18n::t("Проверка доступа", "Access Check"),
+                None,
+            ),
         ];
 
         let mut nav = div()
@@ -284,18 +331,32 @@ impl Desktop {
                 d.child(
                     Button::new("timers")
                         .small()
-                        .label(format!("Таймеры · {total_timers}"))
+                        .label(if i18n::is_en() {
+                            format!("Timers · {total_timers}")
+                        } else {
+                            format!("Таймеры · {total_timers}")
+                        })
                         .dropdown_menu(move |mut menu, _, cx| {
                             if let Some(view) = timer_owner.upgrade() {
                                 let d = view.read(cx);
                                 for (path, g) in &d.timers {
                                     let file = path.clone();
                                     menu = menu.item(
-                                        gpui_component::menu::PopupMenuItem::new(format!(
-                                            "Отменить · {} · {}",
-                                            basename(path),
-                                            g.label()
-                                        ))
+                                        gpui_component::menu::PopupMenuItem::new(
+                                            if i18n::is_en() {
+                                                format!(
+                                                    "Cancel · {} · {}",
+                                                    basename(path),
+                                                    g.label()
+                                                )
+                                            } else {
+                                                format!(
+                                                    "Отменить · {} · {}",
+                                                    basename(path),
+                                                    g.label()
+                                                )
+                                            },
+                                        )
                                         .on_click({
                                             let weak = timer_owner.clone();
                                             move |_, _, cx| {
@@ -322,10 +383,19 @@ impl Desktop {
                                     };
                                     let rem_mins = exp.saturating_sub(now_secs).div_ceil(60);
                                     menu = menu.item(
-                                        gpui_component::menu::PopupMenuItem::new(format!(
-                                            "Отключить правило · {} · {rem_mins} мин",
-                                            r.name
-                                        ))
+                                        gpui_component::menu::PopupMenuItem::new(
+                                            if i18n::is_en() {
+                                                format!(
+                                                    "Disable rule · {} · {rem_mins} min",
+                                                    r.name
+                                                )
+                                            } else {
+                                                format!(
+                                                    "Отключить правило · {} · {rem_mins} мин",
+                                                    r.name
+                                                )
+                                            },
+                                        )
                                         .on_click({
                                             let weak = timer_owner.clone();
                                             move |_, _, cx| {
@@ -338,18 +408,21 @@ impl Desktop {
                                     );
                                 }
                                 menu = menu.separator().item(
-                                    gpui_component::menu::PopupMenuItem::new("Удалить все таймеры")
-                                        .icon(I::Trash)
-                                        .danger()
-                                        .on_click({
-                                            let weak = timer_owner.clone();
-                                            move |_, _, cx| {
-                                                let _ = weak.update(cx, |d, cx| {
-                                                    d.clear_all_timers(cx);
-                                                    cx.notify()
-                                                });
-                                            }
-                                        }),
+                                    gpui_component::menu::PopupMenuItem::new(i18n::t(
+                                        "Удалить все таймеры",
+                                        "Clear all timers",
+                                    ))
+                                    .icon(I::Trash)
+                                    .danger()
+                                    .on_click({
+                                        let weak = timer_owner.clone();
+                                        move |_, _, cx| {
+                                            let _ = weak.update(cx, |d, cx| {
+                                                d.clear_all_timers(cx);
+                                                cx.notify()
+                                            });
+                                        }
+                                    }),
                                 );
                             }
                             menu
@@ -406,10 +479,14 @@ impl Desktop {
                             } else {
                                 p.text_secondary
                             }))
-                            .child("Настройки"),
+                            .child(i18n::t("Настройки", "Settings")),
                     )
                     .when(self.updater.available(), |el| {
-                        el.child(count_pill("Обновление", p.accent, p.accent_soft))
+                        el.child(count_pill(
+                            i18n::t("Обновление", "Update"),
+                            p.accent,
+                            p.accent_soft,
+                        ))
                     })
                     .on_click(cx.listener(|this, _, w, cx| {
                         this.clear_search(w, cx);
@@ -423,10 +500,17 @@ impl Desktop {
                     .py_1()
                     .text_size(px(11.5))
                     .text_color(rgb(p.text_muted))
-                    .child(format!(
-                        "Разрешено: {allowed_apps}/{apps_count} · Правил: {}",
-                        self.model.policy.rules.len()
-                    )),
+                    .child(if i18n::is_en() {
+                        format!(
+                            "Allowed: {allowed_apps}/{apps_count} · Rules: {}",
+                            self.model.policy.rules.len()
+                        )
+                    } else {
+                        format!(
+                            "Разрешено: {allowed_apps}/{apps_count} · Правил: {}",
+                            self.model.policy.rules.len()
+                        )
+                    }),
             );
 
         div()
@@ -449,9 +533,9 @@ impl Desktop {
                     .pb_2()
                     .text_size(px(12.))
                     .child(if self.settings.notifications_enabled {
-                        "Уведомления"
+                        i18n::t("Уведомления", "Notifications")
                     } else {
-                        "Тихий режим"
+                        i18n::t("Тихий режим", "Silent mode")
                     })
                     .child(
                         theme::toggle_switch(
@@ -480,21 +564,21 @@ impl Desktop {
         let p = self.palette();
         let dirty = self.failed_save.is_some();
         let title = match self.tab {
-            Tab::Connections => "Соединения",
-            Tab::Apps => "Приложения",
-            Tab::Rules => "Правила",
+            Tab::Connections => i18n::t("Соединения", "Connections"),
+            Tab::Apps => i18n::t("Приложения", "Apps"),
+            Tab::Rules => i18n::t("Правила", "Rules"),
             Tab::Log => {
                 if compact {
-                    "Журнал"
+                    i18n::t("Журнал", "Log")
                 } else {
-                    "Журнал блокировок"
+                    i18n::t("Журнал блокировок", "Block Log")
                 }
             }
-            Tab::Packets => "Лог пакетов",
-            Tab::Windows => "Обзор системы",
-            Tab::Test => "Проверка доступа",
-            Tab::History => "Версии профиля",
-            Tab::Settings => "Настройки",
+            Tab::Packets => i18n::t("Лог пакетов", "Packet Log"),
+            Tab::Windows => i18n::t("Обзор системы", "System Overview"),
+            Tab::Test => i18n::t("Проверка доступа", "Access Check"),
+            Tab::History => i18n::t("Версии профиля", "Profile Versions"),
+            Tab::Settings => i18n::t("Настройки", "Settings"),
         };
 
         let mut header = div()
@@ -527,7 +611,11 @@ impl Desktop {
             header = header.child(
                 btn_ghost(
                     "hdr-undo",
-                    if compact { "" } else { "Отменить" },
+                    if compact {
+                        ""
+                    } else {
+                        i18n::t("Отменить", "Undo")
+                    },
                     Some(I::Undo),
                     p,
                 )
@@ -537,7 +625,7 @@ impl Desktop {
                     this.current = 0;
                     this.selected_rule = None;
                     this.inspect_flow = None;
-                    this.notice = "Правки отменены".into();
+                    this.notice = i18n::t("Правки отменены", "Changes undone").into();
                     cx.notify()
                 })),
             );
@@ -546,7 +634,11 @@ impl Desktop {
             header = header.child(
                 btn_primary(
                     "hdr-save",
-                    if compact { "" } else { "Повторить" },
+                    if compact {
+                        ""
+                    } else {
+                        i18n::t("Повторить", "Retry")
+                    },
                     Some(I::Save),
                     p,
                 )
@@ -591,9 +683,9 @@ impl Desktop {
                     btn_primary(
                         "hdr-new-rule",
                         if compact || dirty {
-                            "Правило"
+                            i18n::t("Правило", "Rule")
                         } else {
-                            "Новое правило"
+                            i18n::t("Новое правило", "New Rule")
                         },
                         Some(I::Plus),
                         p,
@@ -621,9 +713,9 @@ impl Desktop {
                         btn_soft(
                             "live-toggle",
                             if live_on {
-                                "Сеанс · вкл"
+                                i18n::t("Сеанс · вкл", "Session · on")
                             } else {
-                                "Сеанс · выкл"
+                                i18n::t("Сеанс · выкл", "Session · off")
                             },
                             None,
                             p,
@@ -637,11 +729,11 @@ impl Desktop {
                     .child(
                         Button::new("hdr-log-export")
                             .small()
-                            .label("Экспорт ▾")
+                            .label(i18n::t("Экспорт ▾", "Export ▾"))
                             .dropdown_menu(move |menu, _, _| {
                                 menu.item(command(
                                     &log_owner,
-                                    "Экспорт в CSV",
+                                    i18n::t("Экспорт в CSV", "Export to CSV"),
                                     I::Download,
                                     |d, _, cx| {
                                         d.export_log_csv();
@@ -650,7 +742,7 @@ impl Desktop {
                                 ))
                                 .item(command(
                                     &log_owner,
-                                    "Экспорт в JSON",
+                                    i18n::t("Экспорт в JSON", "Export to JSON"),
                                     I::Download,
                                     |d, _, cx| {
                                         d.export_log_json();
@@ -672,13 +764,17 @@ impl Desktop {
             }
             Tab::History => {
                 header = header.child(
-                    btn_soft("back-to-settings", "Настройки", Some(I::Settings), p).on_click(
-                        cx.listener(|d, _, w, cx| {
-                            d.clear_search(w, cx);
-                            d.switch(Tab::Settings);
-                            cx.notify()
-                        }),
-                    ),
+                    btn_soft(
+                        "back-to-settings",
+                        i18n::t("Настройки", "Settings"),
+                        Some(I::Settings),
+                        p,
+                    )
+                    .on_click(cx.listener(|d, _, w, cx| {
+                        d.clear_search(w, cx);
+                        d.switch(Tab::Settings);
+                        cx.notify()
+                    })),
                 );
             }
             _ => {}
@@ -739,7 +835,7 @@ impl Desktop {
         for flag_idx in timed_rules {
             self.toggle(flag_idx, false);
         }
-        self.notice = "Все таймеры удалены".into();
+        self.notice = i18n::t("Все таймеры удалены", "All timers cleared").into();
     }
 
     pub(super) fn clear_search(&mut self, w: &mut Window, cx: &mut Context<Self>) {

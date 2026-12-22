@@ -44,7 +44,10 @@ impl Desktop {
                 let app = self.model.doc.apps.get(self.current).cloned();
                 let (name, apps) = match app {
                     Some(path) => (format!("{} · HTTPS", basename(&path)), vec![path]),
-                    None => ("Новое правило · HTTPS".into(), Vec::new()),
+                    None => (
+                        i18n::t("Новое правило · HTTPS", "New rule · HTTPS").into(),
+                        Vec::new(),
+                    ),
                 };
                 Rule {
                     name,
@@ -129,7 +132,7 @@ impl Desktop {
                 self.rule_filter = RuleFilter::All;
                 self.selected_rule = Some(i + self.model.doc.apps.len());
                 self.switch(Tab::Rules);
-                self.notice = "Пресет правила добавлен".into();
+                self.notice = i18n::t("Пресет правила добавлен", "Rule preset added").into();
             }
             Err(e) => self.notice = e,
         }
@@ -184,7 +187,8 @@ impl Desktop {
                 ..Default::default()
             },
             move |window, cx| {
-                window.set_window_title("Новое правило — Rivetwall");
+                window
+                    .set_window_title(i18n::t("Новое правило — Rivetwall", "New Rule — Rivetwall"));
                 let form = cx.new(|cx| {
                     cx.observe_release_in(&desktop, window, |_, _, w, _| w.remove_window())
                         .detach();
@@ -212,10 +216,12 @@ impl Desktop {
         cx: &mut Context<Self>,
     ) -> Result<(), String> {
         if form.deleting {
-            self.model
-                .remove_rule(form.index.ok_or("Выберите правило")?)?;
+            self.model.remove_rule(
+                form.index
+                    .ok_or(i18n::t("Выберите правило", "Select a rule"))?,
+            )?;
             self.selected_rule = None;
-            self.notice = "Правило удалено".into();
+            self.notice = i18n::t("Правило удалено", "Rule deleted").into();
         } else {
             let mut r = form.draft.clone();
             r.name = form.name.read(cx).value().trim().to_owned();
@@ -270,7 +276,7 @@ impl Desktop {
             self.rule_section = RuleSection::of(&self.model.doc.rules[i]);
             self.rule_filter = RuleFilter::All;
             self.selected_rule = Some(i + self.model.doc.apps.len());
-            self.notice = "Правило применено".into();
+            self.notice = i18n::t("Правило применено", "Rule applied").into();
         }
         self.query
             .update(cx, |query, cx| query.set_value("", window, cx));
@@ -296,7 +302,11 @@ impl Desktop {
                 .get(id)
                 .is_some_and(|r| r.is_system && r.blocklist.is_none())
         {
-            self.notice = "Системные правила нельзя удалять".into();
+            self.notice = i18n::t(
+                "Системные правила нельзя удалять",
+                "System rules cannot be deleted",
+            )
+            .into();
             cx.notify();
             return;
         }
@@ -315,7 +325,11 @@ impl Desktop {
                 editor.index = None;
                 editor.draft.is_system = false;
                 editor.draft.blocklist = None;
-                let name = format!("{} · копия", editor.draft.name);
+                let name = if i18n::is_en() {
+                    format!("{} · copy", editor.draft.name)
+                } else {
+                    format!("{} · копия", editor.draft.name)
+                };
                 editor
                     .name
                     .update(cx, |field, cx| field.set_value(name, w, cx));
@@ -375,19 +389,25 @@ impl Editor {
             scope_app,
             apps_input: cx.new(|cx| {
                 InputState::new(window, cx)
-                    .placeholder("Путь к .exe, маска C:\\...\\*.exe, System или несколько через | (пусто — все)")
+                    .placeholder(i18n::t(
+                        "Путь к .exe, маска C:\\...\\*.exe, System или несколько через | (пусто — все)",
+                        "Path to .exe, wildcard C:\\...\\*.exe, System, or multiple via | (empty — all)",
+                    ))
                     .default_value(apps_str)
             }),
             name: cx.new(|cx| InputState::new(window, cx).default_value(draft.name.clone())),
             remote: cx.new(|cx| InputState::new(window, cx).default_value(addr)),
             local: cx.new(|cx| {
                 InputState::new(window, cx)
-                    .placeholder("Необязательно, например 10808;10809 или 127.0.0.1:8080")
+                    .placeholder(i18n::t(
+                        "Необязательно, например 10808;10809 или 127.0.0.1:8080",
+                        "Optional, e.g. 10808;10809 or 127.0.0.1:8080",
+                    ))
                     .default_value(local_addr)
             }),
             comment: cx.new(|cx| {
                 InputState::new(window, cx)
-                    .placeholder("Необязательная заметка")
+                    .placeholder(i18n::t("Необязательная заметка", "Optional note"))
                     .default_value(draft.comment.clone())
             }),
             timer_mins,
@@ -425,7 +445,13 @@ impl Editor {
             files: true,
             directories: false,
             multiple: false,
-            prompt: Some("Выберите исполняемый файл (.exe)".into()),
+            prompt: Some(
+                i18n::t(
+                    "Выберите исполняемый файл (.exe)",
+                    "Select executable file (.exe)",
+                )
+                .into(),
+            ),
         });
         cx.spawn_in(window, async move |this, cx| {
             if let Ok(Ok(Some(mut paths))) = response.await
@@ -462,11 +488,11 @@ impl Render for Editor {
         let f = &*self;
         let r = &f.draft;
         let title = if f.deleting {
-            "Удаление правила"
+            i18n::t("Удаление правила", "Delete Rule")
         } else if f.index.is_some() {
-            "Изменить правило"
+            i18n::t("Изменить правило", "Edit Rule")
         } else {
-            "Новое правило"
+            i18n::t("Новое правило", "New Rule")
         };
 
         let header = div()
@@ -532,10 +558,17 @@ impl Render for Editor {
                     .border_1()
                     .border_color(rgb(p.red_border))
                     .text_color(rgb(p.text))
-                    .child(format!(
-                        "Удалить правило «{}» из профиля? После подтверждения профиль сохранится автоматически.",
-                        r.name
-                    )),
+                    .child(if i18n::is_en() {
+                        format!(
+                            "Delete rule “{}” from profile? After confirmation, the profile will be saved automatically.",
+                            r.name
+                        )
+                    } else {
+                        format!(
+                            "Удалить правило «{}» из профиля? После подтверждения профиль сохранится автоматически.",
+                            r.name
+                        )
+                    }),
             );
         } else {
             let seg_box = |p: Palette| {
@@ -567,9 +600,15 @@ impl Render for Editor {
             let is_global = cur_parts.is_empty();
             let single_app = (cur_parts.len() == 1).then(|| cur_parts[0].clone());
             let selected_app_label = match cur_parts.as_slice() {
-                [] => "Все приложения (глобальное)".to_owned(),
+                [] => i18n::t("Все приложения (глобальное)", "All apps (global)").to_owned(),
                 [one] => basename(one).to_owned(),
-                many => format!("Выбрано приложений: {}", many.len()),
+                many => {
+                    if i18n::is_en() {
+                        format!("Selected apps: {}", many.len())
+                    } else {
+                        format!("Выбрано приложений: {}", many.len())
+                    }
+                }
             };
             let trigger_icon = if let Some(ref path) = single_app {
                 desktop.system.app_icon_sized(
@@ -617,7 +656,10 @@ impl Render for Editor {
                                     .text_size(px(12.5))
                                     .font_weight(FontWeight::MEDIUM)
                                     .text_color(rgb(p.text))
-                                    .child("Все приложения (глобальное правило)"),
+                                    .child(i18n::t(
+                                        "Все приложения (глобальное правило)",
+                                        "All apps (global rule)",
+                                    )),
                             )
                             .when(is_global, |d| d.child(icon(I::Check, p.accent)))
                             .on_click(cx.listener(|ed, _, w, cx| {
@@ -720,7 +762,7 @@ impl Render for Editor {
             for (id, label, value, fg, soft, border) in [
                 (
                     "act-deny",
-                    "Блокировать",
+                    i18n::t("Блокировать", "Block"),
                     Action::Block,
                     p.red,
                     p.red_soft,
@@ -728,7 +770,7 @@ impl Render for Editor {
                 ),
                 (
                     "act-allow",
-                    "Разрешить",
+                    i18n::t("Разрешить", "Allow"),
                     Action::Allow,
                     p.green,
                     p.green_soft,
@@ -767,7 +809,7 @@ impl Render for Editor {
                 .flex_col()
                 .gap_2p5()
                 .child(
-                    labeled("Приложение", p)
+                    labeled(i18n::t("Приложение", "Application"), p)
                         .relative()
                         .child(
                             div()
@@ -826,7 +868,7 @@ impl Render for Editor {
                                 .child(
                                     btn_soft(
                                         "editor-browse-app",
-                                        "Обзор .exe…",
+                                        i18n::t("Обзор .exe…", "Browse .exe…"),
                                         Some(I::FolderOpen),
                                         p,
                                     )
@@ -838,15 +880,18 @@ impl Render for Editor {
                                         },
                                     )),
                                 )
-                                .child(btn_ghost("scope-all", "Все", None, p).h(px(30.)).on_click(
-                                    cx.listener(|ed, _, window, cx| {
-                                        ed.draft.apps.clear();
-                                        ed.app_picker_open = false;
-                                        ed.apps_input
-                                            .update(cx, |inp, cx| inp.set_value("", window, cx));
-                                        cx.notify()
-                                    }),
-                                )),
+                                .child(
+                                    btn_ghost("scope-all", i18n::t("Все", "All"), None, p)
+                                        .h(px(30.))
+                                        .on_click(cx.listener(|ed, _, window, cx| {
+                                            ed.draft.apps.clear();
+                                            ed.app_picker_open = false;
+                                            ed.apps_input.update(cx, |inp, cx| {
+                                                inp.set_value("", window, cx)
+                                            });
+                                            cx.notify()
+                                        })),
+                                ),
                         )
                         .when_some(picker_panel, |col, panel| {
                             col.child(gpui::deferred(panel).with_priority(2))
@@ -859,17 +904,21 @@ impl Render for Editor {
                         .items_end()
                         .gap_3()
                         .child(
-                            labeled("Название правила", p)
+                            labeled(i18n::t("Название правила", "Rule name"), p)
                                 .flex_1()
                                 .min_w_0()
                                 .child(Input::new(&f.name).small()),
                         )
-                        .child(labeled("Действие", p).flex_shrink_0().child(action_seg)),
+                        .child(
+                            labeled(i18n::t("Действие", "Action"), p)
+                                .flex_shrink_0()
+                                .child(action_seg),
+                        ),
                 );
 
             let mut proto_seg = seg_box(p);
             for (id, label, value) in [
-                ("p-any", "Любой", None),
+                ("p-any", i18n::t("Любой", "Any"), None),
                 ("p-tcp", "TCP", Some(6)),
                 ("p-udp", "UDP", Some(17)),
                 ("p-igmp", "IGMP", Some(2)),
@@ -886,7 +935,7 @@ impl Render for Editor {
 
             let mut fam_seg = seg_box(p);
             for (id, label, value) in [
-                ("f-any", "Любое", Family::Any),
+                ("f-any", i18n::t("Любое", "Any"), Family::Any),
                 ("f-v4", "IPv4", Family::V4),
                 ("f-v6", "IPv6", Family::V6),
             ] {
@@ -900,9 +949,9 @@ impl Render for Editor {
 
             let mut dir_seg = seg_box(p);
             for (id, label, value) in [
-                ("d-out", "Исход.", Direction::Out),
-                ("d-in", "Вход.", Direction::In),
-                ("d-both", "Любое", Direction::Both),
+                ("d-out", i18n::t("Исход.", "Out"), Direction::Out),
+                ("d-in", i18n::t("Вход.", "In"), Direction::In),
+                ("d-both", i18n::t("Любое", "Both"), Direction::Both),
             ] {
                 dir_seg = dir_seg.child(seg_item(id, label, r.direction == value, p).on_click(
                     cx.listener(move |this, _, _, cx| {
@@ -914,7 +963,7 @@ impl Render for Editor {
 
             let mut zone_seg = seg_box(p);
             for (id, label, value) in [
-                ("z-any", "Любая", None),
+                ("z-any", i18n::t("Любая", "Any"), None),
                 ("z-wan", "WAN", Some(NetworkZone::Wan)),
                 ("z-lan", "LAN", Some(NetworkZone::Lan)),
                 ("z-lo", "localhost", Some(NetworkZone::Loopback)),
@@ -932,10 +981,10 @@ impl Render for Editor {
 
             let mut timer_seg = seg_box(p);
             for (id, label, mins) in [
-                ("t-perm", "Постоянно", None),
-                ("t-15", "15м", Some(15)),
-                ("t-60", "1ч", Some(60)),
-                ("t-1440", "24ч", Some(1440)),
+                ("t-perm", i18n::t("Постоянно", "Permanent"), None),
+                ("t-15", i18n::t("15м", "15m"), Some(15)),
+                ("t-60", i18n::t("1ч", "1h"), Some(60)),
+                ("t-1440", i18n::t("24ч", "24h"), Some(1440)),
             ] {
                 timer_seg = timer_seg.child(seg_item(id, label, f.timer_mins == mins, p).on_click(
                     cx.listener(move |editor, _, _, cx| {
@@ -947,70 +996,74 @@ impl Render for Editor {
             }
 
             let iface_label = match r.interface_luid {
-                None => "Любой интерфейс ▾".to_owned(),
+                None => i18n::t("Любой интерфейс ▾", "Any interface ▾").to_owned(),
                 Some(luid) => format!("{} ▾", desktop.interface_label(luid)),
             };
             let iface_owner = cx.weak_entity();
-            let iface_ctrl =
-                div()
-                    .flex()
-                    .items_center()
-                    .gap_1p5()
-                    .child(
-                        Button::new("editor-iface")
-                            .small()
-                            .label(iface_label)
-                            .dropdown_menu(move |mut menu, _, cx| {
-                                let weak = iface_owner.clone();
-                                menu = menu.item(
-                                    gpui_component::menu::PopupMenuItem::new("Любой интерфейс")
-                                        .on_click(move |_, _, cx| {
-                                            let _ = weak.update(cx, |ed, cx| {
-                                                ed.draft.interface_luid = None;
-                                                cx.notify();
-                                            });
-                                        }),
-                                );
-                                if let Some(view) = iface_owner.upgrade() {
-                                    let Some(parent) = view.read(cx).desktop.upgrade() else {
-                                        return menu;
-                                    };
-                                    let d = parent.read(cx);
-                                    if let Some(Ok(ifaces)) =
-                                        d.system.snapshot.as_ref().map(|s| &s.interfaces)
-                                    {
-                                        if !ifaces.is_empty() {
-                                            menu = menu.separator();
-                                        }
-                                        for iface in ifaces {
-                                            let luid = iface.luid;
-                                            let state = if iface.up { "●" } else { "○" };
-                                            let label =
-                                                format!("{state} {} · {}", iface.alias, iface.kind);
-                                            let weak = iface_owner.clone();
-                                            menu = menu.item(
-                                                gpui_component::menu::PopupMenuItem::new(label)
-                                                    .on_click(move |_, _, cx| {
-                                                        let _ = weak.update(cx, |ed, cx| {
-                                                            ed.draft.interface_luid = Some(luid);
-                                                            cx.notify();
-                                                        });
-                                                    }),
-                                            );
-                                        }
+            let iface_ctrl = div()
+                .flex()
+                .items_center()
+                .gap_1p5()
+                .child(
+                    Button::new("editor-iface")
+                        .small()
+                        .label(iface_label)
+                        .dropdown_menu(move |mut menu, _, cx| {
+                            let weak = iface_owner.clone();
+                            menu = menu.item(
+                                gpui_component::menu::PopupMenuItem::new(i18n::t(
+                                    "Любой интерфейс",
+                                    "Any interface",
+                                ))
+                                .on_click(move |_, _, cx| {
+                                    let _ = weak.update(cx, |ed, cx| {
+                                        ed.draft.interface_luid = None;
+                                        cx.notify();
+                                    });
+                                }),
+                            );
+                            if let Some(view) = iface_owner.upgrade() {
+                                let Some(parent) = view.read(cx).desktop.upgrade() else {
+                                    return menu;
+                                };
+                                let d = parent.read(cx);
+                                if let Some(Ok(ifaces)) =
+                                    d.system.snapshot.as_ref().map(|s| &s.interfaces)
+                                {
+                                    if !ifaces.is_empty() {
+                                        menu = menu.separator();
+                                    }
+                                    for iface in ifaces {
+                                        let luid = iface.luid;
+                                        let state = if iface.up { "●" } else { "○" };
+                                        let label =
+                                            format!("{state} {} · {}", iface.alias, iface.kind);
+                                        let weak = iface_owner.clone();
+                                        menu = menu.item(
+                                            gpui_component::menu::PopupMenuItem::new(label)
+                                                .on_click(move |_, _, cx| {
+                                                    let _ = weak.update(cx, |ed, cx| {
+                                                        ed.draft.interface_luid = Some(luid);
+                                                        cx.notify();
+                                                    });
+                                                }),
+                                        );
                                     }
                                 }
-                                menu
-                            }),
-                    )
-                    .when(r.interface_luid.is_some(), |d| {
-                        d.child(btn_ghost("editor-iface-clear", "×", None, p).on_click(
-                            cx.listener(|ed, _, _, cx| {
+                            }
+                            menu
+                        }),
+                )
+                .when(r.interface_luid.is_some(), |d| {
+                    d.child(
+                        btn_ghost("editor-iface-clear", "×", None, p).on_click(cx.listener(
+                            |ed, _, _, cx| {
                                 ed.draft.interface_luid = None;
                                 cx.notify();
-                            }),
-                        ))
-                    });
+                            },
+                        )),
+                    )
+                });
 
             let network_grid = div()
                 .flex_shrink_0()
@@ -1022,13 +1075,16 @@ impl Render for Editor {
                         .flex()
                         .gap_3()
                         .child(
-                            labeled("Удалённый адрес / порт", p)
-                                .flex_1()
-                                .min_w_0()
-                                .child(Input::new(&f.remote).small()),
+                            labeled(
+                                i18n::t("Удалённый адрес / порт", "Remote address / port"),
+                                p,
+                            )
+                            .flex_1()
+                            .min_w_0()
+                            .child(Input::new(&f.remote).small()),
                         )
                         .child(
-                            labeled("Локальный адрес / порт", p)
+                            labeled(i18n::t("Локальный адрес / порт", "Local address / port"), p)
                                 .flex_1()
                                 .min_w_0()
                                 .child(Input::new(&f.local).small()),
@@ -1040,8 +1096,8 @@ impl Render for Editor {
                         .items_end()
                         .justify_between()
                         .gap_3()
-                        .child(labeled("Протокол", p).child(proto_seg))
-                        .child(labeled("Направление", p).child(dir_seg)),
+                        .child(labeled(i18n::t("Протокол", "Protocol"), p).child(proto_seg))
+                        .child(labeled(i18n::t("Направление", "Direction"), p).child(dir_seg)),
                 )
                 .child(
                     div()
@@ -1049,8 +1105,8 @@ impl Render for Editor {
                         .items_end()
                         .justify_between()
                         .gap_3()
-                        .child(labeled("Сетевая зона", p).child(zone_seg))
-                        .child(labeled("Семейство IP", p).child(fam_seg)),
+                        .child(labeled(i18n::t("Сетевая зона", "Network zone"), p).child(zone_seg))
+                        .child(labeled(i18n::t("Семейство IP", "IP family"), p).child(fam_seg)),
                 )
                 .child(
                     div()
@@ -1058,13 +1114,16 @@ impl Render for Editor {
                         .items_end()
                         .justify_between()
                         .gap_3()
-                        .child(labeled("Сетевой интерфейс", p).child(iface_ctrl))
+                        .child(
+                            labeled(i18n::t("Сетевой интерфейс", "Network interface"), p)
+                                .child(iface_ctrl),
+                        )
                         .child(
                             labeled(
                                 if !f.timer_changed && r.expires_at.is_some() {
-                                    "Срок действия · без изменений"
+                                    i18n::t("Срок действия · без изменений", "Duration · unchanged")
                                 } else {
-                                    "Срок действия"
+                                    i18n::t("Срок действия", "Duration")
                                 },
                                 p,
                             )
@@ -1073,7 +1132,7 @@ impl Render for Editor {
                 );
 
             body = body.child(target_card).child(network_grid).child(
-                labeled("Комментарий", p)
+                labeled(i18n::t("Комментарий", "Comment"), p)
                     .flex_shrink_0()
                     .child(Input::new(&f.comment).small()),
             );
@@ -1152,9 +1211,9 @@ impl Render for Editor {
                 btn_primary(
                     "apply",
                     if f.deleting {
-                        "Подтвердить удаление"
+                        i18n::t("Подтвердить удаление", "Confirm deletion")
                     } else {
-                        "Применить"
+                        i18n::t("Применить", "Apply")
                     },
                     None,
                     p,
@@ -1173,28 +1232,31 @@ impl Render for Editor {
                     cx.notify()
                 })),
             )
-            .child(btn_ghost("cancel", "Отмена", None, p).on_click(cx.listener(
-                |this, _, w, cx| {
-                    if !this.deleting {
-                        this.close(w, cx)
-                    } else {
-                        this.deleting = false;
-                    }
-                    cx.notify()
-                },
-            )))
+            .child(
+                btn_ghost("cancel", i18n::t("Отмена", "Cancel"), None, p).on_click(cx.listener(
+                    |this, _, w, cx| {
+                        if !this.deleting {
+                            this.close(w, cx)
+                        } else {
+                            this.deleting = false;
+                        }
+                        cx.notify()
+                    },
+                )),
+            )
             .child(div().flex_1())
             .when(
                 f.index.is_some()
                     && !f.deleting
                     && !(f.draft.is_system && f.draft.blocklist.is_none()),
                 |v| {
-                    v.child(btn_danger("remove", "Удалить", Some(I::Trash), p).on_click(
-                        cx.listener(|this, _, _, cx| {
-                            this.deleting = true;
-                            cx.notify()
-                        }),
-                    ))
+                    v.child(
+                        btn_danger("remove", i18n::t("Удалить", "Delete"), Some(I::Trash), p)
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.deleting = true;
+                                cx.notify()
+                            })),
+                    )
                 },
             );
 

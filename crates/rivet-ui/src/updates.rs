@@ -1,4 +1,5 @@
 use super::*;
+use crate::i18n::{is_en, t};
 use rivet_windows::updates::{self as github, Release};
 
 pub(super) enum State {
@@ -18,15 +19,38 @@ impl State {
     }
     fn message(&self) -> String {
         match self {
-            Self::Idle => "Стабильные выпуски на GitHub".into(),
-            Self::Checking => "Проверяем GitHub…".into(),
-            Self::Current => "Установлена последняя стабильная версия".into(),
-            Self::Available(r) => format!(
-                "Доступна версия {}. Приложение перезапустится.",
-                r.version()
-            ),
-            Self::Downloading => "Загружаем и проверяем обновление…".into(),
-            Self::Failed(e) => format!("Ошибка обновления · {e}"),
+            Self::Idle => t("Стабильные выпуски на GitHub", "Stable releases on GitHub").into(),
+            Self::Checking => t("Проверяем GitHub…", "Checking GitHub…").into(),
+            Self::Current => t(
+                "Установлена последняя стабильная версия",
+                "You have the latest stable version",
+            )
+            .into(),
+            Self::Available(r) => {
+                if is_en() {
+                    format!(
+                        "Version {} is available. The app will restart.",
+                        r.version()
+                    )
+                } else {
+                    format!(
+                        "Доступна версия {}. Приложение перезапустится.",
+                        r.version()
+                    )
+                }
+            }
+            Self::Downloading => t(
+                "Загружаем и проверяем обновление…",
+                "Downloading and verifying update…",
+            )
+            .into(),
+            Self::Failed(e) => {
+                if is_en() {
+                    format!("Update error · {e}")
+                } else {
+                    format!("Ошибка обновления · {e}")
+                }
+            }
         }
     }
 }
@@ -69,7 +93,11 @@ impl Desktop {
             return;
         };
         if self.update_blocked() {
-            self.notice = "Завершите редактирование и проверьте автосохранение".into();
+            self.notice = t(
+                "Завершите редактирование и проверьте автосохранение",
+                "Finish editing and check autosave",
+            )
+            .into();
             cx.notify();
             return;
         }
@@ -84,8 +112,11 @@ impl Desktop {
                 .await;
             let _ = view.update(cx, |d, cx| {
                 if d.update_blocked() {
-                    d.notice =
-                        "Обновление отложено. Завершите редактирование и повторите попытку".into();
+                    d.notice = t(
+                        "Обновление отложено. Завершите редактирование и повторите попытку",
+                        "Update postponed. Finish editing and try again",
+                    )
+                    .into();
                     d.updater = State::Available(release);
                 } else {
                     match result.and_then(|file| file.install()) {
@@ -105,22 +136,29 @@ impl Desktop {
     pub(super) fn update_controls(&self, cx: &mut Context<Self>) -> gpui::Div {
         let p = self.palette();
         let action = match self.updater {
-            State::Available(_) => theme::btn_primary("update-action", "Обновить", None, p)
-                .on_click(cx.listener(|d, _, _, cx| d.install_update(cx))),
+            State::Available(_) => {
+                theme::btn_primary("update-action", t("Обновить", "Update"), None, p)
+                    .on_click(cx.listener(|d, _, _, cx| d.install_update(cx)))
+            }
             State::Checking | State::Downloading => btn_soft(
                 "update-action",
                 if matches!(self.updater, State::Checking) {
-                    "Проверяем…"
+                    t("Проверяем…", "Checking…")
                 } else {
-                    "Обновляем…"
+                    t("Обновляем…", "Updating…")
                 },
                 None,
                 p,
             )
             .opacity(0.65)
             .cursor_default(),
-            _ => btn_soft("update-action", "Проверить", Some(I::RefreshCw), p)
-                .on_click(cx.listener(|d, _, _, cx| d.check_updates(cx))),
+            _ => btn_soft(
+                "update-action",
+                t("Проверить", "Check"),
+                Some(I::RefreshCw),
+                p,
+            )
+            .on_click(cx.listener(|d, _, _, cx| d.check_updates(cx))),
         };
         div()
             .flex()
@@ -137,7 +175,11 @@ impl Desktop {
                     .gap_1()
                     .text_size(px(13.))
                     .text_color(rgb(p.text))
-                    .child(format!("Текущая версия {}", github::CURRENT))
+                    .child(format!(
+                        "{} {}",
+                        t("Текущая версия", "Current version"),
+                        github::CURRENT
+                    ))
                     .child(
                         div()
                             .text_size(px(12.))

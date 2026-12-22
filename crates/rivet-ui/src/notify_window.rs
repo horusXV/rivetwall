@@ -33,6 +33,7 @@ pub(super) struct NotifyPopup {
     active_key: Option<String>,
     last_dark: bool,
     last_accent: u32,
+    last_en: bool,
     timer_menu_open: bool,
     endpoints_open: bool,
     copied_until: Option<std::time::Instant>,
@@ -49,11 +50,15 @@ pub(super) struct NotifyPopup {
 
 fn format_bytes(bytes: u64) -> String {
     if bytes >= 1024 * 1024 {
-        format!("{:.1} МБ", bytes as f64 / (1024.0 * 1024.0))
+        format!(
+            "{:.1} {}",
+            bytes as f64 / (1024.0 * 1024.0),
+            i18n::t("МБ", "MB")
+        )
     } else if bytes >= 1024 {
-        format!("{} КБ", bytes / 1024)
+        format!("{} {}", bytes / 1024, i18n::t("КБ", "KB"))
     } else {
-        format!("{bytes} Б")
+        format!("{bytes} {}", i18n::t("Б", "B"))
     }
 }
 
@@ -131,9 +136,24 @@ fn chip(label: impl Into<gpui::SharedString>, fg: u32, bg: u32, border: u32) -> 
 
 fn direction_badge(d: Direction, p: theme::Palette) -> gpui::Div {
     let (label, fg, bg, border) = match d {
-        Direction::Out => ("↑ Исход.", p.accent, p.accent_soft, p.accent_border),
-        Direction::In => ("↓ Вход.", p.amber, p.amber_soft, p.amber_border),
-        Direction::Both => ("↕ Оба", p.text_secondary, p.surface, p.border),
+        Direction::Out => (
+            i18n::t("↑ Исход.", "↑ Outbound"),
+            p.accent,
+            p.accent_soft,
+            p.accent_border,
+        ),
+        Direction::In => (
+            i18n::t("↓ Вход.", "↓ Inbound"),
+            p.amber,
+            p.amber_soft,
+            p.amber_border,
+        ),
+        Direction::Both => (
+            i18n::t("↕ Оба", "↕ Both"),
+            p.text_secondary,
+            p.surface,
+            p.border,
+        ),
     };
     chip(label, fg, bg, border)
 }
@@ -148,7 +168,7 @@ fn zone_badge(zone: NetworkZone, short: bool, p: theme::Palette) -> gpui::Div {
     let text = if short && zone == NetworkZone::Wan {
         "WAN"
     } else {
-        zone.label()
+        log_view::zone_label(zone)
     };
     chip(text, fg, bg, border)
 }
@@ -209,7 +229,10 @@ impl NotifyPopup {
                 ..Default::default()
             },
             move |window, cx| {
-                window.set_window_title("Уведомление сети — Rivetwall");
+                window.set_window_title(i18n::t(
+                    "Уведомление сети — Rivetwall",
+                    "Network Alert — Rivetwall",
+                ));
                 if let Ok(handle) = raw_window_handle::HasWindowHandle::window_handle(window)
                     && let raw_window_handle::RawWindowHandle::Win32(win32) = handle.as_raw()
                 {
@@ -242,6 +265,7 @@ impl NotifyPopup {
                         active_key: None,
                         last_dark: initial_palette.dark,
                         last_accent: initial_palette.accent,
+                        last_en: i18n::is_en(),
                         timer_menu_open: false,
                         endpoints_open: false,
                         copied_until: None,
@@ -266,10 +290,13 @@ impl NotifyPopup {
                                 d.settings.notifications_enabled,
                             )
                         };
-                        let theme_changed =
-                            this.last_dark != p.dark || this.last_accent != p.accent;
+                        let now_en = i18n::is_en();
+                        let theme_changed = this.last_dark != p.dark
+                            || this.last_accent != p.accent
+                            || this.last_en != now_en;
                         this.last_dark = p.dark;
                         this.last_accent = p.accent;
+                        this.last_en = now_en;
                         let queue_changed = this.sync_queue(&alerts);
                         if !enabled || alerts.is_empty() || queue_changed || theme_changed {
                             cx.notify();
@@ -566,24 +593,41 @@ impl Render for NotifyPopup {
         } else if is_system_kernel {
             (
                 "System".to_owned(),
-                "Ядро операционной системы Windows (PID 4)".to_owned(),
+                i18n::t(
+                    "Ядро операционной системы Windows (PID 4)",
+                    "Windows OS Kernel (PID 4)",
+                )
+                .to_owned(),
             )
         } else if !active.app_display.is_empty() {
             (
                 active.app_display.clone(),
-                "Служба Windows или пакет UWP".to_owned(),
+                i18n::t(
+                    "Служба Windows или пакет UWP",
+                    "Windows service or UWP package",
+                )
+                .to_owned(),
             )
         } else {
             (
-                "Пакет без процесса".to_owned(),
-                "Сокет уже закрыт или отброшен на уровне ядра".to_owned(),
+                i18n::t("Пакет без процесса", "Processless packet").to_owned(),
+                i18n::t(
+                    "Сокет уже закрыт или отброшен на уровне ядра",
+                    "Socket already closed or dropped at kernel level",
+                )
+                .to_owned(),
             )
         };
 
         let trust_badge: Option<gpui::AnyElement> = if is_system_kernel {
             Some(
-                trust_pill("Ядро Windows", p.accent, p.accent_soft, p.accent_border)
-                    .into_any_element(),
+                trust_pill(
+                    i18n::t("Ядро Windows", "Windows Kernel"),
+                    p.accent,
+                    p.accent_soft,
+                    p.accent_border,
+                )
+                .into_any_element(),
             )
         } else if let Some(k) = app_key.as_deref() {
             match self.signers.get(k) {
@@ -591,7 +635,7 @@ impl Render for NotifyPopup {
                     div()
                         .text_size(px(11.))
                         .text_color(rgb(p.text_muted))
-                        .child("Проверка…")
+                        .child(i18n::t("Проверка…", "Checking…"))
                         .into_any_element(),
                 ),
                 Some(Some(name)) => Some(
@@ -599,8 +643,13 @@ impl Render for NotifyPopup {
                         .into_any_element(),
                 ),
                 Some(None) => Some(
-                    trust_pill("Не подписано", p.amber, p.amber_soft, p.amber_border)
-                        .into_any_element(),
+                    trust_pill(
+                        i18n::t("Не подписано", "Unsigned"),
+                        p.amber,
+                        p.amber_soft,
+                        p.amber_border,
+                    )
+                    .into_any_element(),
                 ),
             }
         } else {
@@ -608,9 +657,15 @@ impl Render for NotifyPopup {
         };
 
         let (host_text, host_color) = match self.hosts.get(&remote_ip) {
-            None => ("Поиск DNS…".to_owned(), p.text_muted),
+            None => (
+                i18n::t("Поиск DNS…", "Resolving DNS…").to_owned(),
+                p.text_muted,
+            ),
             Some(Some(host)) => (host.clone(), p.text),
-            Some(None) => ("нет PTR-записи".to_owned(), p.text_muted),
+            Some(None) => (
+                i18n::t("нет PTR-записи", "no PTR record").to_owned(),
+                p.text_muted,
+            ),
         };
 
         let copied_now = self
@@ -618,7 +673,7 @@ impl Render for NotifyPopup {
             .is_some_and(|t| t > std::time::Instant::now());
         let port = event.remote.port();
         let endpoint_str = if copied_now {
-            "Скопировано в буфер".to_owned()
+            i18n::t("Скопировано в буфер", "Copied to clipboard").to_owned()
         } else if port > 0 {
             match well_known_port(port) {
                 Some(svc) => format!("{remote_ip}:{port} ({svc})"),
@@ -646,7 +701,10 @@ impl Render for NotifyPopup {
                         .truncate()
                         .text_size(px(11.5))
                         .text_color(rgb(p.text_muted))
-                        .child("IPCheck отключён в настройках")
+                        .child(i18n::t(
+                            "IPCheck отключён в настройках",
+                            "IPCheck is disabled in Settings",
+                        ))
                         .into_any_element()
                 } else {
                     match self.ip_info.get(&remote_ip) {
@@ -654,7 +712,10 @@ impl Render for NotifyPopup {
                             .truncate()
                             .text_size(px(11.5))
                             .text_color(rgb(p.text_muted))
-                            .child("Определение страны и хостинга…")
+                            .child(i18n::t(
+                                "Определение страны и хостинга…",
+                                "Resolving country and hosting…",
+                            ))
                             .into_any_element(),
                         Some(Some(info)) => div()
                             .flex()
@@ -669,7 +730,15 @@ impl Render for NotifyPopup {
                                     .flex_shrink_0()
                                     .font_weight(FontWeight::SEMIBOLD)
                                     .text_color(rgb(p.text))
-                                    .child(info.country_ru().to_owned()),
+                                    .child(if i18n::is_en() {
+                                        if info.country.is_empty() {
+                                            info.country_code.clone()
+                                        } else {
+                                            info.country.clone()
+                                        }
+                                    } else {
+                                        info.country_ru().to_owned()
+                                    }),
                             )
                             .child(
                                 div()
@@ -683,17 +752,27 @@ impl Render for NotifyPopup {
                             .truncate()
                             .text_size(px(11.5))
                             .text_color(rgb(p.text_muted))
-                            .child("Страна и хостинг не определены")
+                            .child(i18n::t(
+                                "Страна и хостинг не определены",
+                                "Country and hosting unavailable",
+                            ))
                             .into_any_element(),
                     }
                 };
                 (val, zone_badge(zone, true, p).into_any_element())
             } else {
                 let desc = match zone {
-                    NetworkZone::Loopback => "Локальный интерфейс этого ПК",
-                    NetworkZone::Lan => "Частная локальная сеть",
-                    NetworkZone::LinkLocal => "Локальный канал (Link-Local)",
-                    NetworkZone::Cgnat => "Туннель / Mesh-VPN (100.64/10)",
+                    NetworkZone::Loopback => {
+                        i18n::t("Локальный интерфейс этого ПК", "Local loopback interface")
+                    }
+                    NetworkZone::Lan => i18n::t("Частная локальная сеть", "Private local network"),
+                    NetworkZone::LinkLocal => {
+                        i18n::t("Локальный канал (Link-Local)", "Link-Local interface")
+                    }
+                    NetworkZone::Cgnat => i18n::t(
+                        "Туннель / Mesh-VPN (100.64/10)",
+                        "Tunnel / Mesh-VPN (100.64/10)",
+                    ),
                     NetworkZone::Wan => "",
                 };
                 (
@@ -883,9 +962,11 @@ impl Render for NotifyPopup {
                         .text_color(rgb(p.text_secondary))
                         .border_b_1()
                         .border_color(rgb(p.border_subtle))
-                        .child(format!(
-                            "Заблокированные адреса ({total_eps}) · клик — копировать"
-                        )),
+                        .child(if i18n::is_en() {
+                            format!("Blocked addresses ({total_eps}) · click to copy")
+                        } else {
+                            format!("Заблокированные адреса ({total_eps}) · клик — копировать")
+                        }),
                 )
                 .child(list_el)
         });
@@ -895,8 +976,16 @@ impl Render for NotifyPopup {
             let full_target = allow_target.clone();
             let ev_port = event.clone();
             let ev_addr = event.clone();
-            let port_label = format!("Только *:{port} ({})", proto_label(event.protocol));
-            let addr_label = format!("Только {}", event.remote);
+            let port_label = if i18n::is_en() {
+                format!("Only *:{port} ({})", proto_label(event.protocol))
+            } else {
+                format!("Только *:{port} ({})", proto_label(event.protocol))
+            };
+            let addr_label = if i18n::is_en() {
+                format!("Only {}", event.remote)
+            } else {
+                format!("Только {}", event.remote)
+            };
             let mut menu = div()
                 .absolute()
                 .bottom(px(48.))
@@ -933,7 +1022,10 @@ impl Render for NotifyPopup {
                             .text_color(rgb(p.text))
                             .hover(move |s| s.bg(rgb(p.hover)))
                             .child(icon(I::Check, p.green))
-                            .child("Разрешить везде (все сети)")
+                            .child(i18n::t(
+                                "Разрешить везде (все сети)",
+                                "Allow everywhere (all networks)",
+                            ))
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 this.timer_menu_open = false;
                                 let _ = d_all.update(cx, |d, cx| {
@@ -1002,10 +1094,10 @@ impl Render for NotifyPopup {
 
             if can_timer {
                 let items: [(&'static str, u64); 4] = [
-                    ("Временно: 5 минут", 5),
-                    ("Временно: 15 минут", 15),
-                    ("Временно: 30 минут", 30),
-                    ("Временно: до выхода", 0),
+                    (i18n::t("Временно: 5 минут", "Temporary: 5 minutes"), 5),
+                    (i18n::t("Временно: 15 минут", "Temporary: 15 minutes"), 15),
+                    (i18n::t("Временно: 30 минут", "Temporary: 30 minutes"), 30),
+                    (i18n::t("Временно: до выхода", "Temporary: until exit"), 0),
                 ];
                 for (i, (label, mins)) in items.into_iter().enumerate() {
                     let p_item = path.clone();
@@ -1075,7 +1167,7 @@ impl Render for NotifyPopup {
                                     .text_size(px(12.))
                                     .font_weight(FontWeight::SEMIBOLD)
                                     .text_color(rgb(p.text))
-                                    .child("Блокировка сети"),
+                                    .child(i18n::t("Блокировка сети", "Network Blocked")),
                             )
                             .child(
                                 div()
@@ -1263,7 +1355,7 @@ impl Render for NotifyPopup {
                     .flex_col()
                     .justify_between()
                     .child(Self::info_row(
-                        "Куда",
+                        i18n::t("Куда", "Remote"),
                         addr_value_el,
                         div()
                             .flex()
@@ -1280,14 +1372,14 @@ impl Render for NotifyPopup {
                         p,
                     ))
                     .child(Self::info_row(
-                        "Сеть",
+                        i18n::t("Сеть", "Network"),
                         ipcheck_value,
                         ipcheck_trailing,
                         true,
                         p,
                     ))
                     .child(Self::info_row(
-                        "Хост",
+                        i18n::t("Хост", "Host"),
                         div()
                             .truncate()
                             .font_family("Consolas")
@@ -1299,7 +1391,7 @@ impl Render for NotifyPopup {
                         p,
                     ))
                     .child(Self::info_row(
-                        "Фильтр",
+                        i18n::t("Фильтр", "Filter"),
                         div()
                             .truncate()
                             .text_size(px(11.5))
@@ -1318,7 +1410,7 @@ impl Render for NotifyPopup {
                         p,
                     ))
                     .child(Self::info_row(
-                        "Время",
+                        i18n::t("Время", "Time"),
                         div()
                             .font_family("Consolas")
                             .text_size(px(11.5))
@@ -1349,7 +1441,11 @@ impl Render for NotifyPopup {
                                         .font_family("Consolas")
                                         .text_size(px(10.5))
                                         .text_color(rgb(p.text))
-                                        .child(format!("+{more_eps} адр. ▾"))
+                                        .child(if i18n::is_en() {
+                                            format!("+{more_eps} addr ▾")
+                                        } else {
+                                            format!("+{more_eps} адр. ▾")
+                                        })
                                         .on_mouse_down(
                                             gpui::MouseButton::Left,
                                             cx.listener(move |this, _, _, cx| {
@@ -1362,7 +1458,11 @@ impl Render for NotifyPopup {
                             })
                             .when(active.attempts > 1, |v| {
                                 v.child(chip(
-                                    format!("Попыток: {}", active.attempts),
+                                    if i18n::is_en() {
+                                        format!("Attempts: {}", active.attempts)
+                                    } else {
+                                        format!("Попыток: {}", active.attempts)
+                                    },
                                     p.red,
                                     p.red_soft,
                                     p.red_border,
@@ -1429,7 +1529,7 @@ impl Render for NotifyPopup {
                                         .text_size(px(11.5))
                                         .text_color(rgb(p.text_secondary))
                                         .hover(move |s| s.bg(rgb(p.hover)).text_color(rgb(p.text)))
-                                        .child("Скрыть все")
+                                        .child(i18n::t("Скрыть все", "Dismiss all"))
                                         .on_click(cx.listener({
                                             let d_weak = weak_desktop.clone();
                                             move |this, _, _, cx| {
@@ -1472,9 +1572,9 @@ impl Render for NotifyPopup {
                                     .text_color(rgb(p.text))
                                     .child(icon(I::Ban, p.red))
                                     .child(if allow_target.is_some() {
-                                        "Запретить"
+                                        i18n::t("Запретить", "Block")
                                     } else {
-                                        "Скрыть на 10 мин"
+                                        i18n::t("Скрыть на 10 мин", "Mute 10 min")
                                     })
                                     .on_click(cx.listener({
                                         let d_weak = weak_desktop.clone();
@@ -1529,11 +1629,23 @@ impl Render for NotifyPopup {
                                             .when(allow_target.is_none(), |el| el.opacity(0.4))
                                             .child(icon(I::Check, p.accent_fg))
                                             .child(match zone {
-                                                NetworkZone::Loopback => "Разрешить Localhost",
-                                                NetworkZone::LinkLocal => "Разрешить Link-Local",
-                                                NetworkZone::Lan => "Разрешить LAN",
-                                                NetworkZone::Cgnat => "Разрешить VPN",
-                                                NetworkZone::Wan => "Разрешить Интернет",
+                                                NetworkZone::Loopback => i18n::t(
+                                                    "Разрешить Localhost",
+                                                    "Allow Localhost",
+                                                ),
+                                                NetworkZone::LinkLocal => i18n::t(
+                                                    "Разрешить Link-Local",
+                                                    "Allow Link-Local",
+                                                ),
+                                                NetworkZone::Lan => {
+                                                    i18n::t("Разрешить LAN", "Allow LAN")
+                                                }
+                                                NetworkZone::Cgnat => {
+                                                    i18n::t("Разрешить VPN", "Allow VPN")
+                                                }
+                                                NetworkZone::Wan => {
+                                                    i18n::t("Разрешить Интернет", "Allow Internet")
+                                                }
                                             }),
                                     )
                                     .when(has_allow_menu, |v| {

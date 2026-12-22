@@ -55,10 +55,38 @@ fn clock_ms(ms: u64) -> String {
     format!("{}.{:03}", clock(ms), ms % 1000)
 }
 
+pub(super) fn zone_label(zone: rivet_policy::zone::NetworkZone) -> &'static str {
+    match zone {
+        rivet_policy::zone::NetworkZone::Loopback => "Localhost",
+        rivet_policy::zone::NetworkZone::Lan => {
+            i18n::t("Локальная сеть (LAN)", "Local Network (LAN)")
+        }
+        rivet_policy::zone::NetworkZone::LinkLocal => "Link-Local",
+        rivet_policy::zone::NetworkZone::Cgnat => "CGNAT / Mesh-VPN",
+        rivet_policy::zone::NetworkZone::Wan => i18n::t("Интернет (WAN)", "Internet (WAN)"),
+    }
+}
+
+fn ip_country_label(info: &rivet_windows::ipcheck::IpInfo) -> &str {
+    if i18n::is_en() {
+        if info.country.is_empty() {
+            info.country_code.as_str()
+        } else {
+            info.country.as_str()
+        }
+    } else {
+        info.country_ru()
+    }
+}
+
 fn packet_source(e: &rivet_events::RawNetEvent) -> String {
-    e.source_label
-        .clone()
-        .unwrap_or_else(|| format!("Фильтр #{}", e.filter_id))
+    e.source_label.clone().unwrap_or_else(|| {
+        if i18n::is_en() {
+            format!("Filter #{}", e.filter_id)
+        } else {
+            format!("Фильтр #{}", e.filter_id)
+        }
+    })
 }
 
 fn matches_packet(e: &rivet_events::RawNetEvent, q: &str) -> bool {
@@ -79,7 +107,7 @@ fn matches_packet(e: &rivet_events::RawNetEvent, q: &str) -> bool {
         src,
         protocol(e.protocol),
         direction(e.direction),
-        zone.label(),
+        zone_label(zone),
         e.filter_id,
         clock_ms(e.timestamp_ms)
     )
@@ -95,7 +123,9 @@ fn matches_packet(e: &rivet_events::RawNetEvent, q: &str) -> bool {
         ),
         Some(("app", s)) => e.app.as_ref().is_some_and(|a| a.to_lowercase().contains(s)),
         Some(("source", s)) => src.to_lowercase().contains(s),
-        Some(("zone", s)) => zone.label().to_lowercase().contains(s),
+        Some(("zone", s)) => {
+            zone_label(zone).to_lowercase().contains(s) || zone.label().to_lowercase().contains(s)
+        }
         Some(("proto", s)) => {
             protocol(e.protocol).eq_ignore_ascii_case(s) || s.parse::<u8>() == Ok(e.protocol)
         }
@@ -161,9 +191,9 @@ fn protocol(n: u8) -> String {
 
 fn direction(d: Direction) -> &'static str {
     match d {
-        Direction::Out => "Исход.",
-        Direction::In => "Вход.",
-        Direction::Both => "Оба",
+        Direction::Out => i18n::t("Исход.", "Out"),
+        Direction::In => i18n::t("Вход.", "In"),
+        Direction::Both => i18n::t("Оба", "Both"),
     }
 }
 
@@ -320,33 +350,51 @@ fn empty_message(
 ) -> (&'static str, &'static str) {
     if filtered {
         (
-            "Совпадений нет",
-            "Измените запрос или очистите поиск клавишей Esc.",
+            i18n::t("Совпадений нет", "No matches"),
+            i18n::t(
+                "Измените запрос или очистите поиск клавишей Esc.",
+                "Adjust your query or press Esc to clear the search.",
+            ),
         )
     } else if !logging {
         (
-            "Журнал выключен",
-            "В настройках включите запись событий в журнал.",
+            i18n::t("Журнал выключен", "Logging is disabled"),
+            i18n::t(
+                "В настройках включите запись событий в журнал.",
+                "Enable event logging in Settings.",
+            ),
         )
     } else if protection.is_none() {
         (
-            "Статус защиты неизвестен",
-            "Windows не предоставила доступ к WFP. Проверьте права администратора.",
+            i18n::t("Статус защиты неизвестен", "Protection status unknown"),
+            i18n::t(
+                "Windows не предоставила доступ к WFP. Проверьте права администратора.",
+                "Windows denied access to WFP. Check administrator privileges.",
+            ),
         )
     } else if protection == Some(false) {
         (
-            "Защита не активна",
-            "Для сбора блокировок WFP включите защиту с правами администратора.",
+            i18n::t("Защита не активна", "Protection is inactive"),
+            i18n::t(
+                "Для сбора блокировок WFP включите защиту с правами администратора.",
+                "Enable protection with administrator privileges to capture WFP blocks.",
+            ),
         )
     } else if !active_sub {
         (
-            "Не удалось подключиться к WFP",
-            "Проверьте права администратора и обновите состояние защиты.",
+            i18n::t("Не удалось подключиться к WFP", "Failed to connect to WFP"),
+            i18n::t(
+                "Проверьте права администратора и обновите состояние защиты.",
+                "Check administrator privileges and refresh protection status.",
+            ),
         )
     } else {
         (
-            "Ожидание блокировок",
-            "Здесь появятся отклонённые подключения. Повторные попытки объединяются за 3 секунды.",
+            i18n::t("Ожидание блокировок", "Waiting for blocked events"),
+            i18n::t(
+                "Здесь появятся отклонённые подключения. Повторные попытки объединяются за 3 секунды.",
+                "Blocked connections will appear here. Repeated attempts are aggregated over 3 seconds.",
+            ),
         )
     }
 }
@@ -611,7 +659,11 @@ impl Desktop {
             .unwrap_or_else(std::env::temp_dir);
         let dir = root.join("Rivetwall");
         if let Err(e) = std::fs::create_dir_all(&dir) {
-            self.notice = format!("Ошибка экспорта журнала: {e}");
+            self.notice = if i18n::is_en() {
+                format!("Log export error: {e}")
+            } else {
+                format!("Ошибка экспорта журнала: {e}")
+            };
             return;
         }
         let path = dir.join("events.csv");
@@ -638,8 +690,20 @@ impl Desktop {
             ));
         }
         match rivet_import::write_atomic(&path, csv.as_bytes()) {
-            Ok(()) => self.notice = format!("Журнал сохранён: {}", path.display()),
-            Err(e) => self.notice = format!("Ошибка экспорта журнала: {e}"),
+            Ok(()) => {
+                self.notice = if i18n::is_en() {
+                    format!("Log saved: {}", path.display())
+                } else {
+                    format!("Журнал сохранён: {}", path.display())
+                }
+            }
+            Err(e) => {
+                self.notice = if i18n::is_en() {
+                    format!("Log export error: {e}")
+                } else {
+                    format!("Ошибка экспорта журнала: {e}")
+                }
+            }
         }
     }
 
@@ -649,7 +713,11 @@ impl Desktop {
             .unwrap_or_else(std::env::temp_dir);
         let dir = root.join("Rivetwall");
         if let Err(e) = std::fs::create_dir_all(&dir) {
-            self.notice = format!("Ошибка экспорта журнала: {e}");
+            self.notice = if i18n::is_en() {
+                format!("Log export error: {e}")
+            } else {
+                format!("Ошибка экспорта журнала: {e}")
+            };
             return;
         }
         let path = dir.join("events.json");
@@ -657,8 +725,20 @@ impl Desktop {
             .map_err(|e| e.to_string())
             .and_then(|bytes| rivet_import::write_atomic(&path, &bytes))
         {
-            Ok(()) => self.notice = format!("Журнал JSON сохранён: {}", path.display()),
-            Err(e) => self.notice = format!("Ошибка экспорта журнала: {e}"),
+            Ok(()) => {
+                self.notice = if i18n::is_en() {
+                    format!("JSON log saved: {}", path.display())
+                } else {
+                    format!("Журнал JSON сохранён: {}", path.display())
+                }
+            }
+            Err(e) => {
+                self.notice = if i18n::is_en() {
+                    format!("Log export error: {e}")
+                } else {
+                    format!("Ошибка экспорта журнала: {e}")
+                }
+            }
         }
     }
 
@@ -679,11 +759,11 @@ impl Desktop {
             .rounded_lg()
             .bg(rgb(p.segment_bg));
         for (idx, (f, label)) in [
-            (LogFilter::All, "Все"),
+            (LogFilter::All, i18n::t("Все", "All")),
             (LogFilter::Tcp, "TCP"),
             (LogFilter::Udp, "UDP"),
-            (LogFilter::Out, "Исход."),
-            (LogFilter::In, "Вход."),
+            (LogFilter::Out, i18n::t("Исход.", "Out")),
+            (LogFilter::In, i18n::t("Вход.", "In")),
         ]
         .into_iter()
         .enumerate()
@@ -701,7 +781,13 @@ impl Desktop {
         let file_owner = cx.weak_entity();
         let file_on = self.settings.file_logging;
         let count_text = if dropped > 0 {
-            format!("{} · потерь: {dropped}", self.log_entries.len())
+            if i18n::is_en() {
+                format!("{} · dropped: {dropped}", self.log_entries.len())
+            } else {
+                format!("{} · потерь: {dropped}", self.log_entries.len())
+            }
+        } else if i18n::is_en() {
+            format!("Entries: {}", self.log_entries.len())
         } else {
             format!("Записей: {}", self.log_entries.len())
         };
@@ -718,13 +804,33 @@ impl Desktop {
             .flex_shrink_0()
             .child(log_seg)
             .child(if self.log_paused {
-                status_badge("На паузе", p.amber, p.amber_soft, p.amber_border)
+                status_badge(
+                    i18n::t("На паузе", "Paused"),
+                    p.amber,
+                    p.amber_soft,
+                    p.amber_border,
+                )
             } else if active_sub && self.settings.logging_enabled {
-                status_badge("WFP активен", p.green, p.green_soft, p.green_border)
+                status_badge(
+                    i18n::t("WFP активен", "WFP active"),
+                    p.green,
+                    p.green_soft,
+                    p.green_border,
+                )
             } else if !self.settings.logging_enabled {
-                status_badge("Журнал выкл.", p.amber, p.amber_soft, p.amber_border)
+                status_badge(
+                    i18n::t("Журнал выкл.", "Log off"),
+                    p.amber,
+                    p.amber_soft,
+                    p.amber_border,
+                )
             } else {
-                status_badge("Нет подписки WFP", p.text_muted, p.surface_alt, p.border)
+                status_badge(
+                    i18n::t("Нет подписки WFP", "No WFP subscription"),
+                    p.text_muted,
+                    p.surface_alt,
+                    p.border,
+                )
             })
             .child(count_pill(count_text, p.text_secondary, p.surface_alt))
             .child(div().flex_1().min_w(px(8.)))
@@ -732,9 +838,9 @@ impl Desktop {
                 btn_soft(
                     "log-pause",
                     if self.log_paused {
-                        "Продолжить"
+                        i18n::t("Продолжить", "Resume")
                     } else {
-                        "Пауза"
+                        i18n::t("Пауза", "Pause")
                     },
                     None,
                     p,
@@ -745,8 +851,8 @@ impl Desktop {
                 })),
             )
             .child(
-                btn_ghost("log-clear", "Очистить", Some(I::Trash), p).on_click(cx.listener(
-                    |this, _, _, cx| {
+                btn_ghost("log-clear", i18n::t("Очистить", "Clear"), Some(I::Trash), p).on_click(
+                    cx.listener(|this, _, _, cx| {
                         this.event_agg.flush_all();
                         this.log_selection = None;
                         this.log_cleared_ms = std::time::SystemTime::now()
@@ -754,26 +860,26 @@ impl Desktop {
                             .map_or(0, |t| t.as_millis() as u64);
                         this.log_entries.clear();
                         this.alerts.clear();
-                        this.notice = "Журнал очищен".into();
+                        this.notice = i18n::t("Журнал очищен", "Log cleared").into();
                         cx.notify()
-                    },
-                )),
+                    }),
+                ),
             )
             .child(
                 Button::new("log-file-menu")
                     .small()
                     .label(if file_on {
-                        "Файл · вкл ▾"
+                        i18n::t("Файл · вкл ▾", "File · on ▾")
                     } else {
-                        "Файл · выкл ▾"
+                        i18n::t("Файл · выкл ▾", "File · off ▾")
                     })
                     .dropdown_menu(move |mut menu, _, _| {
                         menu = menu.item(command(
                             &file_owner,
                             if file_on {
-                                "Отключить запись в файл"
+                                i18n::t("Отключить запись в файл", "Disable file logging")
                             } else {
-                                "Включить запись в файл"
+                                i18n::t("Включить запись в файл", "Enable file logging")
                             },
                             I::FileText,
                             |d, _, cx| {
@@ -794,7 +900,7 @@ impl Desktop {
                                 .separator()
                                 .item(command(
                                     &file_owner,
-                                    "Открыть файл (events.log)",
+                                    i18n::t("Открыть файл (events.log)", "Open file (events.log)"),
                                     I::FolderOpen,
                                     |d, _, cx| {
                                         if let Err(e) = runtime::log_path().and_then(|path| {
@@ -810,14 +916,17 @@ impl Desktop {
                                 ))
                                 .item(command(
                                     &file_owner,
-                                    "Очистить файл журнала",
+                                    i18n::t("Очистить файл журнала", "Clear log file"),
                                     I::Trash,
                                     |d, _, cx| {
                                         d.notice = runtime::log_path()
                                             .and_then(|path| {
                                                 std::fs::write(path, []).map_err(|e| e.to_string())
                                             })
-                                            .map(|_| "Файл журнала очищен".into())
+                                            .map(|_| {
+                                                i18n::t("Файл журнала очищен", "Log file cleared")
+                                                    .into()
+                                            })
                                             .unwrap_or_else(|e| e);
                                         d.confirm_clear = false;
                                         cx.notify()
@@ -832,7 +941,7 @@ impl Desktop {
                 let cols = self.settings.columns.clone();
                 Button::new("log-cols")
                     .small()
-                    .label("Столбцы ▾")
+                    .label(i18n::t("Столбцы ▾", "Columns ▾"))
                     .dropdown_menu(move |menu, _, _| {
                         let chk = |on: bool, name: &str| {
                             if on {
@@ -843,7 +952,7 @@ impl Desktop {
                         };
                         menu.item(command(
                             &cols_owner,
-                            chk(cols.log_time, "Время"),
+                            chk(cols.log_time, i18n::t("Время", "Time")),
                             I::FileClock,
                             |d, _, cx| {
                                 d.settings.columns.log_time = !d.settings.columns.log_time;
@@ -853,7 +962,7 @@ impl Desktop {
                         ))
                         .item(command(
                             &cols_owner,
-                            chk(cols.log_proto, "Протокол"),
+                            chk(cols.log_proto, i18n::t("Протокол", "Protocol")),
                             I::Network,
                             |d, _, cx| {
                                 d.settings.columns.log_proto = !d.settings.columns.log_proto;
@@ -863,7 +972,7 @@ impl Desktop {
                         ))
                         .item(command(
                             &cols_owner,
-                            chk(cols.log_dir, "Направление"),
+                            chk(cols.log_dir, i18n::t("Направление", "Direction")),
                             I::ArrowDownUp,
                             |d, _, cx| {
                                 d.settings.columns.log_dir = !d.settings.columns.log_dir;
@@ -873,7 +982,10 @@ impl Desktop {
                         ))
                         .item(command(
                             &cols_owner,
-                            chk(cols.log_remote, "Удалённый адрес"),
+                            chk(
+                                cols.log_remote,
+                                i18n::t("Удалённый адрес", "Remote address"),
+                            ),
                             I::Network,
                             |d, _, cx| {
                                 d.settings.columns.log_remote = !d.settings.columns.log_remote;
@@ -883,7 +995,7 @@ impl Desktop {
                         ))
                         .item(command(
                             &cols_owner,
-                            chk(cols.log_count, "Повторы (Раз)"),
+                            chk(cols.log_count, i18n::t("Повторы (Раз)", "Repeats (Count)")),
                             I::ListChecks,
                             |d, _, cx| {
                                 d.settings.columns.log_count = !d.settings.columns.log_count;
@@ -893,7 +1005,7 @@ impl Desktop {
                         ))
                         .item(command(
                             &cols_owner,
-                            chk(cols.log_filter, "Фильтр WFP"),
+                            chk(cols.log_filter, i18n::t("Фильтр WFP", "WFP Filter")),
                             I::Shield,
                             |d, _, cx| {
                                 d.settings.columns.log_filter = !d.settings.columns.log_filter;
@@ -918,17 +1030,18 @@ impl Desktop {
             let ord = match lsort {
                 LogSort::Time => ea.last_seen_ms.cmp(&eb.last_seen_ms),
                 LogSort::App => {
+                    let no_path = i18n::t("без пути", "no path");
                     let na = ea
                         .app
                         .as_deref()
                         .map(basename)
-                        .unwrap_or("без пути")
+                        .unwrap_or(no_path)
                         .to_ascii_lowercase();
                     let nb = eb
                         .app
                         .as_deref()
                         .map(basename)
-                        .unwrap_or("без пути")
+                        .unwrap_or(no_path)
                         .to_ascii_lowercase();
                     na.cmp(&nb)
                         .then_with(|| ea.last_seen_ms.cmp(&eb.last_seen_ms))
@@ -965,7 +1078,7 @@ impl Desktop {
             .text_color(rgb(p.text_secondary))
             .when(lc.log_time, |h| {
                 h.child(
-                    cell(68., lhdr("Время", LogSort::Time))
+                    cell(68., lhdr(i18n::t("Время", "Time"), LogSort::Time))
                         .id("log-hdr-time")
                         .cursor_pointer()
                         .hover(move |s| s.text_color(rgb(p.text)))
@@ -981,7 +1094,7 @@ impl Desktop {
                 )
             })
             .child(
-                cell(154., lhdr("Приложение", LogSort::App))
+                cell(154., lhdr(i18n::t("Приложение", "App"), LogSort::App))
                     .id("log-hdr-app")
                     .cursor_pointer()
                     .hover(move |s| s.text_color(rgb(p.text)))
@@ -997,7 +1110,7 @@ impl Desktop {
             )
             .when(lc.log_proto, |h| {
                 h.child(
-                    cell(52., lhdr("Прот.", LogSort::Proto))
+                    cell(52., lhdr(i18n::t("Прот.", "Proto"), LogSort::Proto))
                         .id("log-hdr-proto")
                         .cursor_pointer()
                         .hover(move |s| s.text_color(rgb(p.text)))
@@ -1012,7 +1125,7 @@ impl Desktop {
                         })),
                 )
             })
-            .when(lc.log_dir, |h| h.child(cell(50., "Напр.")))
+            .when(lc.log_dir, |h| h.child(cell(50., i18n::t("Напр.", "Dir."))))
             .when(lc.log_remote, |h| {
                 h.child(
                     div()
@@ -1022,7 +1135,10 @@ impl Desktop {
                         .truncate()
                         .cursor_pointer()
                         .hover(move |s| s.text_color(rgb(p.text)))
-                        .child(lhdr("Удалённый адрес", LogSort::Remote))
+                        .child(lhdr(
+                            i18n::t("Удалённый адрес", "Remote address"),
+                            LogSort::Remote,
+                        ))
                         .on_click(cx.listener(|d, _, _, cx| {
                             if d.log_sort == LogSort::Remote {
                                 d.log_sort_desc = !d.log_sort_desc;
@@ -1036,7 +1152,7 @@ impl Desktop {
             })
             .when(lc.log_count, |h| {
                 h.child(
-                    cell(48., lhdr("Раз", LogSort::Count))
+                    cell(48., lhdr(i18n::t("Раз", "Count"), LogSort::Count))
                         .id("log-hdr-cnt")
                         .cursor_pointer()
                         .hover(move |s| s.text_color(rgb(p.text)))
@@ -1052,7 +1168,13 @@ impl Desktop {
                 )
             })
             .when(lc.log_filter, |h| {
-                h.child(div().flex_1().min_w_0().truncate().child("Фильтр WFP"))
+                h.child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .truncate()
+                        .child(i18n::t("Фильтр WFP", "WFP Filter")),
+                )
             });
         let list = uniform_list(
             "log-list",
@@ -1145,7 +1267,7 @@ impl Desktop {
                                                     e.app
                                                         .as_deref()
                                                         .map(basename)
-                                                        .unwrap_or("Без пути")
+                                                        .unwrap_or(i18n::t("Без пути", "No path"))
                                                         .to_owned(),
                                                 ),
                                         ),
@@ -1190,30 +1312,39 @@ impl Desktop {
                                         menu = menu
                                             .item(command(
                                                 &owner,
-                                                "Проверить правила",
+                                                i18n::t("Проверить правила", "Check rules"),
                                                 I::Search,
                                                 move |d, w, cx| d.check_event(&check, w, cx),
                                             ))
                                             .item(command(
                                                 &owner,
-                                                "Создать правило для адреса…",
+                                                i18n::t(
+                                                    "Создать правило для адреса…",
+                                                    "Create rule for address…",
+                                                ),
                                                 I::Plus,
                                                 move |d, w, cx| d.edit_event(&draft, w, cx),
                                             ))
                                             .separator();
                                     }
                                     if let Some(path) = &item.app {
-                                        menu = menu.item(copy("Копировать путь", path.clone()));
+                                        menu = menu.item(copy(
+                                            i18n::t("Копировать путь", "Copy path"),
+                                            path.clone(),
+                                        ));
                                     }
-                                    menu.item(copy("Копировать адрес", item.remote.to_string()))
-                                        .item(copy(
-                                            "Копировать источник",
-                                            item.source_label.clone(),
-                                        ))
-                                        .item(copy(
-                                            "Копировать ID фильтра",
-                                            item.filter_id.to_string(),
-                                        ))
+                                    menu.item(copy(
+                                        i18n::t("Копировать адрес", "Copy address"),
+                                        item.remote.to_string(),
+                                    ))
+                                    .item(copy(
+                                        i18n::t("Копировать источник", "Copy source"),
+                                        item.source_label.clone(),
+                                    ))
+                                    .item(copy(
+                                        i18n::t("Копировать ID фильтра", "Copy filter ID"),
+                                        item.filter_id.to_string(),
+                                    ))
                                 })
                                 .into_any_element(),
                         )
@@ -1270,7 +1401,12 @@ impl Desktop {
                                 .items_center()
                                 .gap_2()
                                 .gap_y_1()
-                                .child(status_badge("Блокировка", p.red, p.red_soft, p.red_border))
+                                .child(status_badge(
+                                    i18n::t("Блокировка", "Blocked"),
+                                    p.red,
+                                    p.red_soft,
+                                    p.red_border,
+                                ))
                                 .child(format!(
                                     "#{} · {}–{} · ×{}",
                                     e.filter_id,
@@ -1281,16 +1417,30 @@ impl Desktop {
                                 .child(div().flex_1())
                                 .when(can_check(e), |bar| {
                                     bar.child(
-                                        btn_soft("check-log", "Проверить", Some(I::Search), p)
-                                            .on_click(cx.listener(move |d, _, w, cx| {
+                                        btn_soft(
+                                            "check-log",
+                                            i18n::t("Проверить", "Check"),
+                                            Some(I::Search),
+                                            p,
+                                        )
+                                        .on_click(
+                                            cx.listener(move |d, _, w, cx| {
                                                 d.check_event(&check, w, cx)
-                                            })),
+                                            }),
+                                        ),
                                     )
                                     .child(
-                                        btn_soft("rule-log", "Правило…", Some(I::Plus), p)
-                                            .on_click(cx.listener(move |d, _, w, cx| {
+                                        btn_soft(
+                                            "rule-log",
+                                            i18n::t("Правило…", "Rule…"),
+                                            Some(I::Plus),
+                                            p,
+                                        )
+                                        .on_click(
+                                            cx.listener(move |d, _, w, cx| {
                                                 d.edit_event(&draft, w, cx)
-                                            })),
+                                            }),
+                                        ),
                                     )
                                 })
                                 .child(btn_ghost("close-log", "", Some(I::X), p).on_click(
@@ -1330,7 +1480,7 @@ impl Desktop {
                                                 )
                                                 .child(format!(
                                                     "{} · {}",
-                                                    info.country_ru(),
+                                                    ip_country_label(info),
                                                     info.hosting_label()
                                                 ))
                                                 .into_any_element(),
@@ -1342,25 +1492,25 @@ impl Desktop {
                                             _ => div()
                                                 .text_size(px(11.5))
                                                 .text_color(rgb(p.text_secondary))
-                                                .child(format!("· {}", zone.label()))
+                                                .child(format!("· {}", zone_label(zone)))
                                                 .into_any_element(),
                                         }
                                     } else {
                                         div()
                                             .text_size(px(11.5))
                                             .text_color(rgb(p.text_secondary))
-                                            .child(format!("· {}", zone.label()))
+                                            .child(format!("· {}", zone_label(zone)))
                                             .into_any_element()
                                     }
                                 }),
                         )
-                        .child(
-                            div().truncate().child(
-                                e.app
-                                    .clone()
-                                    .unwrap_or_else(|| "Путь к приложению недоступен".into()),
-                            ),
-                        )
+                        .child(div().truncate().child(e.app.clone().unwrap_or_else(|| {
+                            i18n::t(
+                                "Путь к приложению недоступен",
+                                "Application path unavailable",
+                            )
+                            .into()
+                        })))
                         .child(div().font_family("Consolas").child({
                             let flow = match e.local_addr {
                                 Some(local) => format!("{local} → {}", e.remote),
@@ -1400,7 +1550,10 @@ impl Desktop {
                         .border_color(rgb(p.border_subtle))
                         .text_size(px(12.))
                         .text_color(rgb(p.text_muted))
-                        .child("Подключения, заблокированные файрволом (WFP) за текущий сеанс. Показывает, какой именно фильтр остановил пакет. Поиск поддерживает port:, proto:, dir:, filter:, app:, source:."),
+                        .child(i18n::t(
+                            "Подключения, заблокированные файрволом (WFP) за текущий сеанс. Показывает, какой именно фильтр остановил пакет. Поиск поддерживает port:, proto:, dir:, filter:, app:, source:.",
+                            "Connections blocked by the firewall (WFP) during the current session. Shows which filter stopped the packet. Search supports port:, proto:, dir:, filter:, app:, source:.",
+                        )),
                 )
             })
             .child(card)
@@ -1412,7 +1565,11 @@ impl Desktop {
             .unwrap_or_else(std::env::temp_dir);
         let dir = root.join("Rivetwall");
         if let Err(e) = std::fs::create_dir_all(&dir) {
-            self.notice = format!("Ошибка экспорта лога пакетов: {e}");
+            self.notice = if i18n::is_en() {
+                format!("Packet log export error: {e}")
+            } else {
+                format!("Ошибка экспорта лога пакетов: {e}")
+            };
             return;
         }
         let path = dir.join("packets.csv");
@@ -1425,7 +1582,7 @@ impl Desktop {
                 .local_addr
                 .map(|a| a.to_string())
                 .unwrap_or_else(|| format!(":{}", ev.local_port));
-            let zone = rivet_policy::zone::NetworkZone::classify(ev.remote.ip()).label();
+            let zone = zone_label(rivet_policy::zone::NetworkZone::classify(ev.remote.ip()));
             let layer = rivet_events::layer_name(ev.layer_id);
             let src = packet_source(ev);
             csv.push_str(&format!(
@@ -1443,8 +1600,20 @@ impl Desktop {
             ));
         }
         match rivet_import::write_atomic(&path, csv.as_bytes()) {
-            Ok(()) => self.notice = format!("Лог пакетов сохранён: {}", path.display()),
-            Err(e) => self.notice = format!("Ошибка экспорта лога пакетов: {e}"),
+            Ok(()) => {
+                self.notice = if i18n::is_en() {
+                    format!("Packet log saved: {}", path.display())
+                } else {
+                    format!("Лог пакетов сохранён: {}", path.display())
+                }
+            }
+            Err(e) => {
+                self.notice = if i18n::is_en() {
+                    format!("Packet log export error: {e}")
+                } else {
+                    format!("Ошибка экспорта лога пакетов: {e}")
+                }
+            }
         }
     }
 
@@ -1460,13 +1629,13 @@ impl Desktop {
             .rounded_lg()
             .bg(rgb(p.segment_bg));
         for (idx, (f, label)) in [
-            (PacketFilter::All, "Все"),
+            (PacketFilter::All, i18n::t("Все", "All")),
             (PacketFilter::Tcp, "TCP"),
             (PacketFilter::Udp, "UDP"),
-            (PacketFilter::Out, "Исход."),
-            (PacketFilter::In, "Вход."),
+            (PacketFilter::Out, i18n::t("Исход.", "Out")),
+            (PacketFilter::In, i18n::t("Вход.", "In")),
             (PacketFilter::Wan, "WAN"),
-            (PacketFilter::Local, "Локальные"),
+            (PacketFilter::Local, i18n::t("Локальные", "Local")),
         ]
         .into_iter()
         .enumerate()
@@ -1494,14 +1663,33 @@ impl Desktop {
             .flex_shrink_0()
             .child(seg)
             .child(if self.packet_paused {
-                status_badge("На паузе", p.amber, p.amber_soft, p.amber_border)
+                status_badge(
+                    i18n::t("На паузе", "Paused"),
+                    p.amber,
+                    p.amber_soft,
+                    p.amber_border,
+                )
             } else if active_sub && self.settings.logging_enabled {
-                status_badge("Поток WFP", p.green, p.green_soft, p.green_border)
+                status_badge(
+                    i18n::t("Поток WFP", "WFP stream"),
+                    p.green,
+                    p.green_soft,
+                    p.green_border,
+                )
             } else {
-                status_badge("Остановлен", p.text_muted, p.surface_alt, p.border)
+                status_badge(
+                    i18n::t("Остановлен", "Stopped"),
+                    p.text_muted,
+                    p.surface_alt,
+                    p.border,
+                )
             })
             .child(count_pill(
-                format!("Пакетов: {}", self.packet_entries.len()),
+                if i18n::is_en() {
+                    format!("Packets: {}", self.packet_entries.len())
+                } else {
+                    format!("Пакетов: {}", self.packet_entries.len())
+                },
                 p.text_secondary,
                 p.surface_alt,
             ))
@@ -1510,9 +1698,9 @@ impl Desktop {
                 btn_soft(
                     "pkt-pause",
                     if self.packet_paused {
-                        "Продолжить"
+                        i18n::t("Продолжить", "Resume")
                     } else {
-                        "Пауза"
+                        i18n::t("Пауза", "Pause")
                     },
                     None,
                     p,
@@ -1523,21 +1711,21 @@ impl Desktop {
                 })),
             )
             .child(
-                btn_ghost("pkt-clear", "Очистить", Some(I::Trash), p).on_click(cx.listener(
-                    |this, _, _, cx| {
+                btn_ghost("pkt-clear", i18n::t("Очистить", "Clear"), Some(I::Trash), p).on_click(
+                    cx.listener(|this, _, _, cx| {
                         this.packet_entries.clear();
                         this.packet_selection = None;
-                        this.notice = "Лог пакетов очищен".into();
+                        this.notice = i18n::t("Лог пакетов очищен", "Packet log cleared").into();
                         cx.notify()
-                    },
-                )),
+                    }),
+                ),
             )
             .child({
                 let cols_owner = cx.weak_entity();
                 let cols = self.settings.columns.clone();
                 Button::new("pkt-cols")
                     .small()
-                    .label("Столбцы ▾")
+                    .label(i18n::t("Столбцы ▾", "Columns ▾"))
                     .dropdown_menu(move |menu, _, _| {
                         let chk = |on: bool, name: &str| {
                             if on {
@@ -1548,7 +1736,7 @@ impl Desktop {
                         };
                         menu.item(command(
                             &cols_owner,
-                            chk(cols.pkt_time, "Время"),
+                            chk(cols.pkt_time, i18n::t("Время", "Time")),
                             I::FileClock,
                             |d, _, cx| {
                                 d.settings.columns.pkt_time = !d.settings.columns.pkt_time;
@@ -1558,7 +1746,7 @@ impl Desktop {
                         ))
                         .item(command(
                             &cols_owner,
-                            chk(cols.pkt_proto, "Протокол"),
+                            chk(cols.pkt_proto, i18n::t("Протокол", "Protocol")),
                             I::Network,
                             |d, _, cx| {
                                 d.settings.columns.pkt_proto = !d.settings.columns.pkt_proto;
@@ -1568,7 +1756,7 @@ impl Desktop {
                         ))
                         .item(command(
                             &cols_owner,
-                            chk(cols.pkt_dir, "Направление"),
+                            chk(cols.pkt_dir, i18n::t("Направление", "Direction")),
                             I::ArrowDownUp,
                             |d, _, cx| {
                                 d.settings.columns.pkt_dir = !d.settings.columns.pkt_dir;
@@ -1578,7 +1766,7 @@ impl Desktop {
                         ))
                         .item(command(
                             &cols_owner,
-                            chk(cols.pkt_local, "Локальный адрес"),
+                            chk(cols.pkt_local, i18n::t("Локальный адрес", "Local address")),
                             I::Network,
                             |d, _, cx| {
                                 d.settings.columns.pkt_local = !d.settings.columns.pkt_local;
@@ -1588,7 +1776,10 @@ impl Desktop {
                         ))
                         .item(command(
                             &cols_owner,
-                            chk(cols.pkt_remote, "Удалённый адрес"),
+                            chk(
+                                cols.pkt_remote,
+                                i18n::t("Удалённый адрес", "Remote address"),
+                            ),
                             I::Network,
                             |d, _, cx| {
                                 d.settings.columns.pkt_remote = !d.settings.columns.pkt_remote;
@@ -1598,7 +1789,7 @@ impl Desktop {
                         ))
                         .item(command(
                             &cols_owner,
-                            chk(cols.pkt_zone, "Зона сети"),
+                            chk(cols.pkt_zone, i18n::t("Зона сети", "Network zone")),
                             I::Shield,
                             |d, _, cx| {
                                 d.settings.columns.pkt_zone = !d.settings.columns.pkt_zone;
@@ -1608,7 +1799,7 @@ impl Desktop {
                         ))
                         .item(command(
                             &cols_owner,
-                            chk(cols.pkt_filter, "Фильтр WFP"),
+                            chk(cols.pkt_filter, i18n::t("Фильтр WFP", "WFP Filter")),
                             I::Shield,
                             |d, _, cx| {
                                 d.settings.columns.pkt_filter = !d.settings.columns.pkt_filter;
@@ -1634,17 +1825,18 @@ impl Desktop {
             let ord = match psort {
                 PacketSort::Time => ea.timestamp_ms.cmp(&eb.timestamp_ms),
                 PacketSort::App => {
+                    let no_path = i18n::t("без пути", "no path");
                     let na = ea
                         .app
                         .as_deref()
                         .map(basename)
-                        .unwrap_or("без пути")
+                        .unwrap_or(no_path)
                         .to_ascii_lowercase();
                     let nb = eb
                         .app
                         .as_deref()
                         .map(basename)
-                        .unwrap_or("без пути")
+                        .unwrap_or(no_path)
                         .to_ascii_lowercase();
                     na.cmp(&nb)
                         .then_with(|| ea.timestamp_ms.cmp(&eb.timestamp_ms))
@@ -1682,7 +1874,7 @@ impl Desktop {
             .text_color(rgb(p.text_secondary))
             .when(pc.pkt_time, |h| {
                 h.child(
-                    cell(88., phdr("Время", PacketSort::Time))
+                    cell(88., phdr(i18n::t("Время", "Time"), PacketSort::Time))
                         .id("pkt-hdr-time")
                         .cursor_pointer()
                         .hover(move |s| s.text_color(rgb(p.text)))
@@ -1698,7 +1890,7 @@ impl Desktop {
                 )
             })
             .child(
-                cell(150., phdr("Приложение", PacketSort::App))
+                cell(150., phdr(i18n::t("Приложение", "App"), PacketSort::App))
                     .id("pkt-hdr-app")
                     .cursor_pointer()
                     .hover(move |s| s.text_color(rgb(p.text)))
@@ -1714,7 +1906,7 @@ impl Desktop {
             )
             .when(pc.pkt_proto, |h| {
                 h.child(
-                    cell(50., phdr("Прот.", PacketSort::Proto))
+                    cell(50., phdr(i18n::t("Прот.", "Proto"), PacketSort::Proto))
                         .id("pkt-hdr-proto")
                         .cursor_pointer()
                         .hover(move |s| s.text_color(rgb(p.text)))
@@ -1729,9 +1921,15 @@ impl Desktop {
                         })),
                 )
             })
-            .when(pc.pkt_dir, |h| h.child(cell(50., "Напр.")))
+            .when(pc.pkt_dir, |h| h.child(cell(50., i18n::t("Напр.", "Dir."))))
             .when(pc.pkt_local, |h| {
-                h.child(div().flex_1().min_w_0().truncate().child("Локальный адрес"))
+                h.child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .truncate()
+                        .child(i18n::t("Локальный адрес", "Local address")),
+                )
             })
             .when(pc.pkt_remote, |h| {
                 h.child(
@@ -1742,7 +1940,10 @@ impl Desktop {
                         .truncate()
                         .cursor_pointer()
                         .hover(move |s| s.text_color(rgb(p.text)))
-                        .child(phdr("Удалённый адрес", PacketSort::Remote))
+                        .child(phdr(
+                            i18n::t("Удалённый адрес", "Remote address"),
+                            PacketSort::Remote,
+                        ))
                         .on_click(cx.listener(|d, _, _, cx| {
                             if d.packet_sort == PacketSort::Remote {
                                 d.packet_sort_desc = !d.packet_sort_desc;
@@ -1754,9 +1955,15 @@ impl Desktop {
                         })),
                 )
             })
-            .when(pc.pkt_zone, |h| h.child(cell(58., "Зона")))
+            .when(pc.pkt_zone, |h| h.child(cell(58., i18n::t("Зона", "Zone"))))
             .when(pc.pkt_filter, |h| {
-                h.child(div().flex_1().min_w_0().truncate().child("Фильтр WFP"))
+                h.child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .truncate()
+                        .child(i18n::t("Фильтр WFP", "WFP Filter")),
+                )
             });
 
         let list = uniform_list(
@@ -1874,7 +2081,7 @@ impl Desktop {
                                                     e.app
                                                         .as_deref()
                                                         .map(basename)
-                                                        .unwrap_or("Без пути")
+                                                        .unwrap_or(i18n::t("Без пути", "No path"))
                                                         .to_owned(),
                                                 ),
                                         ),
@@ -1929,27 +2136,42 @@ impl Desktop {
                                         menu = menu
                                             .item(command(
                                                 &owner,
-                                                "Проверить правила",
+                                                i18n::t("Проверить правила", "Check rules"),
                                                 I::Search,
                                                 move |d, w, cx| d.check_event(&check, w, cx),
                                             ))
                                             .item(command(
                                                 &owner,
-                                                "Создать правило для адреса…",
+                                                i18n::t(
+                                                    "Создать правило для адреса…",
+                                                    "Create rule for address…",
+                                                ),
                                                 I::Plus,
                                                 move |d, w, cx| d.edit_event(&draft, w, cx),
                                             ))
                                             .separator();
                                     }
                                     if let Some(path) = &agg.app {
-                                        menu = menu.item(copy("Копировать путь", path.clone()));
+                                        menu = menu.item(copy(
+                                            i18n::t("Копировать путь", "Copy path"),
+                                            path.clone(),
+                                        ));
                                     }
                                     menu.item(copy(
-                                        "Копировать удалённый адрес",
+                                        i18n::t(
+                                            "Копировать удалённый адрес",
+                                            "Copy remote address",
+                                        ),
                                         agg.remote.to_string(),
                                     ))
-                                    .item(copy("Копировать источник", src.clone()))
-                                    .item(copy("Копировать ID фильтра", agg.filter_id.to_string()))
+                                    .item(copy(
+                                        i18n::t("Копировать источник", "Copy source"),
+                                        src.clone(),
+                                    ))
+                                    .item(copy(
+                                        i18n::t("Копировать ID фильтра", "Copy filter ID"),
+                                        agg.filter_id.to_string(),
+                                    ))
                                 })
                                 .into_any_element(),
                         )
@@ -2014,7 +2236,12 @@ impl Desktop {
                                 .items_center()
                                 .gap_2()
                                 .gap_y_1()
-                                .child(status_badge("Пакет", p.red, p.red_soft, p.red_border))
+                                .child(status_badge(
+                                    i18n::t("Пакет", "Packet"),
+                                    p.red,
+                                    p.red_soft,
+                                    p.red_border,
+                                ))
                                 .child(format!(
                                     "#{} · {} · {layer}",
                                     e.filter_id,
@@ -2023,16 +2250,30 @@ impl Desktop {
                                 .child(div().flex_1())
                                 .when(can_check(&agg), |bar| {
                                     bar.child(
-                                        btn_soft("pkt-check", "Проверить", Some(I::Search), p)
-                                            .on_click(cx.listener(move |d, _, w, cx| {
+                                        btn_soft(
+                                            "pkt-check",
+                                            i18n::t("Проверить", "Check"),
+                                            Some(I::Search),
+                                            p,
+                                        )
+                                        .on_click(
+                                            cx.listener(move |d, _, w, cx| {
                                                 d.check_event(&check, w, cx)
-                                            })),
+                                            }),
+                                        ),
                                     )
                                     .child(
-                                        btn_soft("pkt-rule", "Правило…", Some(I::Plus), p)
-                                            .on_click(cx.listener(move |d, _, w, cx| {
+                                        btn_soft(
+                                            "pkt-rule",
+                                            i18n::t("Правило…", "Rule…"),
+                                            Some(I::Plus),
+                                            p,
+                                        )
+                                        .on_click(
+                                            cx.listener(move |d, _, w, cx| {
                                                 d.edit_event(&draft, w, cx)
-                                            })),
+                                            }),
+                                        ),
                                     )
                                 })
                                 .child(btn_ghost("close-pkt", "", Some(I::X), p).on_click(
@@ -2068,7 +2309,7 @@ impl Desktop {
                                                 )
                                                 .child(format!(
                                                     "{} · {}",
-                                                    info.country_ru(),
+                                                    ip_country_label(info),
                                                     info.hosting_label()
                                                 ))
                                                 .into_any_element(),
@@ -2080,25 +2321,25 @@ impl Desktop {
                                             _ => div()
                                                 .text_size(px(11.5))
                                                 .text_color(rgb(p.text_secondary))
-                                                .child(format!("· {}", zone.label()))
+                                                .child(format!("· {}", zone_label(zone)))
                                                 .into_any_element(),
                                         }
                                     } else {
                                         div()
                                             .text_size(px(11.5))
                                             .text_color(rgb(p.text_secondary))
-                                            .child(format!("· {}", zone.label()))
+                                            .child(format!("· {}", zone_label(zone)))
                                             .into_any_element()
                                     }
                                 }),
                         )
-                        .child(
-                            div().truncate().child(
-                                e.app
-                                    .clone()
-                                    .unwrap_or_else(|| "Путь к приложению недоступен".into()),
-                            ),
-                        )
+                        .child(div().truncate().child(e.app.clone().unwrap_or_else(|| {
+                            i18n::t(
+                                "Путь к приложению недоступен",
+                                "Application path unavailable",
+                            )
+                            .into()
+                        })))
                         .child(div().font_family("Consolas").child(format!(
                             "{} · {} · {local} → {}",
                             direction(e.direction),
@@ -2124,7 +2365,10 @@ impl Desktop {
                         .border_color(rgb(p.border_subtle))
                         .text_size(px(12.))
                         .text_color(rgb(p.text_muted))
-                        .child("Неагрегированный поток пакетов WFP в реальном времени (как «Лог пакетов» в simplewall). Поиск поддерживает port:, proto:, dir:, zone:, filter:, app:, source:."),
+                        .child(i18n::t(
+                            "Неагрегированный поток пакетов WFP в реальном времени (как «Лог пакетов» в simplewall). Поиск поддерживает port:, proto:, dir:, zone:, filter:, app:, source:.",
+                            "Unaggregated real-time WFP packet stream (like simplewall's Packet Log). Search supports port:, proto:, dir:, zone:, filter:, app:, source:.",
+                        )),
                 )
             })
             .child(card)

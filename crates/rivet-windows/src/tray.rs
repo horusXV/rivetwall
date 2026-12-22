@@ -34,6 +34,22 @@ const CMD_TAB_PACKETS: usize = 1021;
 const CMD_TAB_CONNS: usize = 1022;
 const CMD_TAB_SETTINGS: usize = 1023;
 
+static TRAY_ENGLISH: AtomicBool = AtomicBool::new(false);
+
+/// Switches system tray tooltip and context menu language (`true` = English, `false` = Russian).
+pub fn set_english(en: bool) {
+    TRAY_ENGLISH.store(en, Ordering::Relaxed);
+}
+
+#[inline]
+fn tr_w(ru: PCWSTR, en: PCWSTR) -> PCWSTR {
+    if TRAY_ENGLISH.load(Ordering::Relaxed) {
+        en
+    } else {
+        ru
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TrayCommand {
     ToggleFiltering,
@@ -127,10 +143,14 @@ fn update_notify_icon(msg_hwnd: HWND, op: NOTIFY_ICON_MESSAGE, state_id: usize) 
         hIcon: icon,
         ..Default::default()
     };
-    let tip = match state_id {
-        2 => "Rivetwall — Защита активна",
-        3 => "Rivetwall — Защита отключена",
-        _ => "Rivetwall — Состояние защиты неизвестно",
+    let en = TRAY_ENGLISH.load(Ordering::Relaxed);
+    let tip = match (state_id, en) {
+        (2, true) => "Rivetwall — Protection active",
+        (2, false) => "Rivetwall — Защита активна",
+        (3, true) => "Rivetwall — Protection disabled",
+        (3, false) => "Rivetwall — Защита отключена",
+        (_, true) => "Rivetwall — Protection status unknown",
+        (_, false) => "Rivetwall — Состояние защиты неизвестно",
     };
     for (slot, ch) in data.szTip.iter_mut().zip(tip.encode_utf16()) {
         *slot = ch;
@@ -176,26 +196,48 @@ unsafe extern "system" fn tray_wnd_proc(
                         let log_on = shared.logging.load(Ordering::Relaxed);
                         let prof = shared.profile.load(Ordering::Relaxed);
 
-                        let _ = AppendMenuW(menu, MF_STRING, CMD_OPEN, w!("Открыть Rivetwall"));
+                        let _ = AppendMenuW(
+                            menu,
+                            MF_STRING,
+                            CMD_OPEN,
+                            tr_w(w!("Открыть Rivetwall"), w!("Open Rivetwall")),
+                        );
                         let _ = SetMenuDefaultItem(menu, CMD_OPEN as u32, 0);
                         let _ = AppendMenuW(menu, MF_SEPARATOR, 0, PCWSTR::null());
 
                         let (filter_flags, filter_label) = match fstate {
                             2 => (
                                 MF_STRING | MF_CHECKED,
-                                w!("Фильтрация включена (отключить)"),
+                                tr_w(
+                                    w!("Фильтрация включена (отключить)"),
+                                    w!("Filtering enabled (disable)"),
+                                ),
                             ),
-                            1 => (MF_STRING, w!("Включить фильтрацию")),
-                            _ => (MF_STRING, w!("Переключить фильтрацию")),
+                            1 => (
+                                MF_STRING,
+                                tr_w(w!("Включить фильтрацию"), w!("Enable filtering")),
+                            ),
+                            _ => (
+                                MF_STRING,
+                                tr_w(w!("Переключить фильтрацию"), w!("Toggle filtering")),
+                            ),
                         };
                         let _ = AppendMenuW(menu, filter_flags, CMD_TOGGLE_FILTER, filter_label);
 
                         if let Ok(sub) = CreatePopupMenu() {
                             let prof_items = [
-                                (0u8, CMD_PROFILE_STD, w!("Обычный")),
-                                (1, CMD_PROFILE_PUB, w!("Публичная сеть")),
-                                (2, CMD_PROFILE_VPN, w!("Только VPN")),
-                                (3, CMD_PROFILE_OFF, w!("Офлайн (блокировать всё)")),
+                                (0u8, CMD_PROFILE_STD, tr_w(w!("Обычный"), w!("Standard"))),
+                                (
+                                    1,
+                                    CMD_PROFILE_PUB,
+                                    tr_w(w!("Публичная сеть"), w!("Public network")),
+                                ),
+                                (2, CMD_PROFILE_VPN, tr_w(w!("Только VPN"), w!("VPN Only"))),
+                                (
+                                    3,
+                                    CMD_PROFILE_OFF,
+                                    tr_w(w!("Офлайн (блокировать всё)"), w!("Offline (block all)")),
+                                ),
                             ];
                             for (idx, cmd, label) in prof_items {
                                 let fl = if prof == idx {
@@ -205,7 +247,12 @@ unsafe extern "system" fn tray_wnd_proc(
                                 };
                                 let _ = AppendMenuW(sub, fl, cmd, label);
                             }
-                            let _ = AppendMenuW(menu, MF_POPUP, sub.0 as usize, w!("Режим сети"));
+                            let _ = AppendMenuW(
+                                menu,
+                                MF_POPUP,
+                                sub.0 as usize,
+                                tr_w(w!("Режим сети"), w!("Network profile")),
+                            );
                         }
 
                         let _ = AppendMenuW(menu, MF_SEPARATOR, 0, PCWSTR::null());
@@ -218,7 +265,7 @@ unsafe extern "system" fn tray_wnd_proc(
                                     MENU_ITEM_FLAGS(0)
                                 },
                             CMD_TOGGLE_NOTIF,
-                            w!("Уведомления о блокировках"),
+                            tr_w(w!("Уведомления о блокировках"), w!("Block notifications")),
                         );
                         let _ = AppendMenuW(
                             menu,
@@ -229,7 +276,7 @@ unsafe extern "system" fn tray_wnd_proc(
                                     MENU_ITEM_FLAGS(0)
                                 },
                             CMD_TOGGLE_SOUND,
-                            w!("Звук уведомлений"),
+                            tr_w(w!("Звук уведомлений"), w!("Notification sound")),
                         );
                         let _ = AppendMenuW(
                             menu,
@@ -240,19 +287,44 @@ unsafe extern "system" fn tray_wnd_proc(
                                     MENU_ITEM_FLAGS(0)
                                 },
                             CMD_TOGGLE_LOG,
-                            w!("Журнал событий"),
+                            tr_w(w!("Журнал событий"), w!("Event logging")),
                         );
 
                         let _ = AppendMenuW(menu, MF_SEPARATOR, 0, PCWSTR::null());
-                        let _ = AppendMenuW(menu, MF_STRING, CMD_TAB_LOG, w!("Журнал блокировок"));
-                        let _ = AppendMenuW(menu, MF_STRING, CMD_TAB_PACKETS, w!("Лог пакетов"));
-                        let _ = AppendMenuW(menu, MF_STRING, CMD_TAB_CONNS, w!("Соединения"));
-                        let _ = AppendMenuW(menu, MF_STRING, CMD_TAB_SETTINGS, w!("Настройки"));
+                        let _ = AppendMenuW(
+                            menu,
+                            MF_STRING,
+                            CMD_TAB_LOG,
+                            tr_w(w!("Журнал блокировок"), w!("Block Log")),
+                        );
+                        let _ = AppendMenuW(
+                            menu,
+                            MF_STRING,
+                            CMD_TAB_PACKETS,
+                            tr_w(w!("Лог пакетов"), w!("Packet Log")),
+                        );
+                        let _ = AppendMenuW(
+                            menu,
+                            MF_STRING,
+                            CMD_TAB_CONNS,
+                            tr_w(w!("Соединения"), w!("Connections")),
+                        );
+                        let _ = AppendMenuW(
+                            menu,
+                            MF_STRING,
+                            CMD_TAB_SETTINGS,
+                            tr_w(w!("Настройки"), w!("Settings")),
+                        );
 
                         let _ = AppendMenuW(menu, MF_SEPARATOR, 0, PCWSTR::null());
+                        let _ = AppendMenuW(
+                            menu,
+                            MF_STRING,
+                            CMD_RESCAN,
+                            tr_w(w!("Обновить состояние WFP"), w!("Refresh WFP state")),
+                        );
                         let _ =
-                            AppendMenuW(menu, MF_STRING, CMD_RESCAN, w!("Обновить состояние WFP"));
-                        let _ = AppendMenuW(menu, MF_STRING, CMD_EXIT, w!("Выход"));
+                            AppendMenuW(menu, MF_STRING, CMD_EXIT, tr_w(w!("Выход"), w!("Exit")));
 
                         let mut pt = POINT::default();
                         let _ = GetCursorPos(&mut pt);
