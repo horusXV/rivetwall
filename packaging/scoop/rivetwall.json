@@ -1,12 +1,12 @@
 {
-    "version": "1.1.0",
+    "version": "1.2.0",
     "description": "Fast, driverless Windows Filtering Platform (WFP) firewall written in Rust with GPUI, per-zone rules, and built-in MCP server",
     "homepage": "https://github.com/horusXV/rivetwall",
     "license": "GPL-3.0-only",
     "architecture": {
         "64bit": {
-            "url": "https://github.com/horusXV/rivetwall/releases/download/v1.1.0/Rivetwall-1.1.0-win64-portable.zip",
-            "hash": "3227d63a2faf0e0dbfa659f073a65ab8e75b4aebc33ff153fe9a2975ab5040b0"
+            "url": "https://github.com/horusXV/rivetwall/releases/download/v1.2.0/Rivetwall-1.2.0-win64-portable.zip",
+            "hash": "98f3e1e7e607d3a7794355f98127995f46c71039eb008cd5a5c17d4d640fb00e"
         }
     },
     "bin": [
