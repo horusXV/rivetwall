@@ -229,7 +229,7 @@ impl Desktop {
                 self.current = app;
             }
             self.selected_rule = Some(i + self.model.doc.apps.len());
-            self.notice = "Правило в черновике · сохраните изменения".into();
+            self.notice = "Правило применено".into();
         }
         self.query
             .update(cx, |query, cx| query.set_value("", window, cx));

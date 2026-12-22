@@ -86,7 +86,9 @@ pub struct AppSettings {
     pub show_status_stripes: bool,
     pub show_port_services: bool,
     pub show_tray_icon: bool,
+    /// Legacy preference for the close button.
     pub minimize_to_tray: bool,
+    pub hide_on_minimize: bool,
     pub block_outbound: bool,
     pub block_inbound: bool,
     pub allow_loopback: bool,
@@ -130,6 +132,7 @@ impl Default for AppSettings {
             show_port_services: true,
             show_tray_icon: true,
             minimize_to_tray: true,
+            hide_on_minimize: false,
             block_outbound: true,
             block_inbound: true,
             allow_loopback: true,
@@ -194,7 +197,9 @@ mod tests {
         assert!(settings.show_app_icons);
         assert!(settings.show_section_hints);
         assert!(settings.show_sidebar_counts);
-        assert!(settings.show_tray_icon);
+        assert!(settings.show_tray_icon && settings.minimize_to_tray);
+        assert!(!settings.hide_on_minimize);
+        settings.hide_on_minimize = true;
         assert!(!settings.check_updates_on_start);
         settings.check_updates_on_start = true;
         assert!(settings.confirm_protection_toggle);

@@ -30,7 +30,7 @@ impl Desktop {
 
     pub(super) fn history(&self, q: &str, cx: &mut Context<Self>) -> impl IntoElement {
         let p = self.palette();
-        let hint = "Сравните версию с открытым профилем. Восстановление создаёт черновик. Для применения нажмите «Сохранить».";
+        let hint = "Сравните версию с открытым профилем. Восстановленная версия применяется сразу.";
         let mut page = div()
             .id("versions")
             .flex_1()
@@ -85,14 +85,8 @@ impl Desktop {
                         .child(format!("Что изменится при восстановлении №{id}"))
                         .when(differs && !self.model.dirty(), |v| {
                             v.child(
-                                btn_soft(
-                                    "use-version",
-                                    "Открыть как черновик",
-                                    Some(I::RotateCcw),
-                                    p,
-                                )
-                                .on_click(cx.listener(
-                                    move |d, _, w, cx| {
+                                btn_soft("use-version", "Восстановить", Some(I::RotateCcw), p)
+                                    .on_click(cx.listener(move |d, _, w, cx| {
                                         if let Err(e) = d.restore(Some(id)) {
                                             d.notice = e
                                         } else {
@@ -100,16 +94,16 @@ impl Desktop {
                                             d.refresh(cx)
                                         }
                                         cx.notify()
-                                    },
-                                )),
+                                    })),
                             )
                         }),
                 );
             if !differs {
                 details = details.child("Профили совпадают")
             } else if self.model.dirty() {
-                details = details
-                    .child("Сохраните или отмените текущие правки, чтобы восстановить версию.")
+                details = details.child(
+                    "Повторите сохранение или отмените текущие правки, чтобы восстановить версию.",
+                )
             }
             for line in lines {
                 details = details.child(div().text_color(rgb(p.text_secondary)).child(line))

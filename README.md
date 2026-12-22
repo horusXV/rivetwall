@@ -36,8 +36,8 @@
 
 Скачайте установщик или портативную сборку на странице [Releases](https://github.com/horusXV/rivetwall/releases):
 
-- **`Rivetwall-1.0.2-setup.exe`** — установщик для Windows 10/11 (x64)
-- **`Rivetwall-1.0.2-win64-portable.zip`** — портативная версия
+- **`Rivetwall-1.0.3-setup.exe`** — установщик для Windows 10/11 (x64)
+- **`Rivetwall-1.0.3-win64-portable.zip`** — портативная версия
 
 > Для управления фильтрами WFP требуются права администратора. Для ознакомления без повышения прав можно запустить `Rivetwall.exe --no-uac fixtures/desktop.xml`.
 

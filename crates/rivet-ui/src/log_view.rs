@@ -52,14 +52,7 @@ impl PacketFilter {
 }
 
 fn clock_ms(ms: u64) -> String {
-    let sec = ms / 1000;
-    format!(
-        "{:02}:{:02}:{:02}.{:03}",
-        sec / 3600 % 24,
-        sec / 60 % 60,
-        sec % 60,
-        ms % 1000
-    )
+    format!("{}.{:03}", clock(ms), ms % 1000)
 }
 
 fn packet_source(e: &rivet_events::RawNetEvent) -> String {
@@ -150,13 +143,8 @@ impl LogFilter {
 }
 
 fn clock(ms: u64) -> String {
-    let sec = ms / 1000;
-    format!(
-        "{:02}:{:02}:{:02}",
-        sec / 3600 % 24,
-        sec / 60 % 60,
-        sec % 60
-    )
+    let local = rivet_windows::desktop::format_local_datetime(ms);
+    local.rsplit(' ').next().unwrap_or_default().to_owned()
 }
 
 fn protocol(n: u8) -> String {
@@ -854,7 +842,7 @@ impl Desktop {
                         };
                         menu.item(command(
                             &cols_owner,
-                            chk(cols.log_time, "Время (UTC)"),
+                            chk(cols.log_time, "Время"),
                             I::FileClock,
                             |d, _, cx| {
                                 d.settings.columns.log_time = !d.settings.columns.log_time;
@@ -976,7 +964,7 @@ impl Desktop {
             .text_color(rgb(p.text_secondary))
             .when(lc.log_time, |h| {
                 h.child(
-                    cell(68., lhdr("UTC", LogSort::Time))
+                    cell(68., lhdr("Время", LogSort::Time))
                         .id("log-hdr-time")
                         .cursor_pointer()
                         .hover(move |s| s.text_color(rgb(p.text)))
@@ -1283,7 +1271,7 @@ impl Desktop {
                                 .gap_y_1()
                                 .child(status_badge("Блокировка", p.red, p.red_soft, p.red_border))
                                 .child(format!(
-                                    "#{} · {}–{} UTC · ×{}",
+                                    "#{} · {}–{} · ×{}",
                                     e.filter_id,
                                     clock(e.first_seen_ms),
                                     clock(e.last_seen_ms),
@@ -1559,7 +1547,7 @@ impl Desktop {
                         };
                         menu.item(command(
                             &cols_owner,
-                            chk(cols.pkt_time, "Время (UTC)"),
+                            chk(cols.pkt_time, "Время"),
                             I::FileClock,
                             |d, _, cx| {
                                 d.settings.columns.pkt_time = !d.settings.columns.pkt_time;
@@ -1693,7 +1681,7 @@ impl Desktop {
             .text_color(rgb(p.text_secondary))
             .when(pc.pkt_time, |h| {
                 h.child(
-                    cell(88., phdr("Время (UTC)", PacketSort::Time))
+                    cell(88., phdr("Время", PacketSort::Time))
                         .id("pkt-hdr-time")
                         .cursor_pointer()
                         .hover(move |s| s.text_color(rgb(p.text)))
@@ -2027,7 +2015,7 @@ impl Desktop {
                                 .gap_y_1()
                                 .child(status_badge("Пакет", p.red, p.red_soft, p.red_border))
                                 .child(format!(
-                                    "#{} · {} UTC · {layer}",
+                                    "#{} · {} · {layer}",
                                     e.filter_id,
                                     clock_ms(e.timestamp_ms)
                                 ))
@@ -2264,8 +2252,11 @@ mod tests {
         assert!(event_rule(&e).is_none());
     }
     #[test]
-    fn clock_wraps_utc_midnight() {
-        assert_eq!(clock(86_399_999), "23:59:59");
-        assert_eq!(clock(86_400_000), "00:00:00");
+    fn logs_use_windows_local_time_and_keep_milliseconds() {
+        for ms in [86_399_999, 86_400_000, 1_700_000_000_042] {
+            let local = rivet_windows::desktop::format_local_datetime(ms);
+            assert!(local.ends_with(&clock(ms)));
+            assert_eq!(clock_ms(ms), format!("{}.{:03}", &local[11..], ms % 1000));
+        }
     }
 }

@@ -145,3 +145,35 @@ fn export_preserves_rule_constraints_and_network_policy() {
     );
     assert!(parse(xml.replace("Lan", "UnknownZone").as_bytes()).is_err());
 }
+
+#[test]
+fn v5_separators_services_and_drive_roots_preserve_scope() {
+    let xml=br#"<root version="5" type="3">
+    <apps><item path="Example Center" is_enabled="true"/><item path="C:\" is_enabled="true"/></apps>
+    <rules_custom><item name="scoped" rule="443;" rule_local="8080;" apps="C:\app.exe|C:\|" is_enabled="true"/></rules_custom>
+    <rules_config><item name="HTTP" apps="C:\app.exe|" is_enabled="true"/><item name="ICMPv4" apps="C:\app.exe|"/><item name="SSH"/><item name="FTP"/><item name="Telnet"/></rules_config>
+    </root>"#;
+    let p = parse(xml).unwrap();
+    assert_eq!(p.policy.allowed_services, ["Example Center"]);
+    assert!(p.policy.allowed_apps.is_empty());
+    assert_eq!(p.policy.rules.len(), 2);
+    assert_eq!(p.disabled.len(), 4);
+    for rule in p.policy.rules.iter().chain(&p.disabled[..1]) {
+        assert_eq!(rule.apps, [r"C:\app.exe"]);
+    }
+    assert_eq!(p.policy.rules[0].local.len(), 1);
+    assert_eq!(p.policy.rules[1].remote.len(), 6);
+    for invalid in ["", "|", r"C:\|", r"C:\a.exe||C:\b.exe"] {
+        let s = format!(
+            r#"<root version="5" type="3"><rules_config><item name="HTTP" apps="{invalid}"/></rules_config></root>"#
+        );
+        assert!(parse(s.as_bytes()).is_err());
+    }
+}
+
+#[test]
+fn system_rules_keep_printer_service_and_inbound_local_port() {
+    let p=parse(br#"<root version="5" type="3"><rules_config><item name="Printer Service" is_enabled="true"/><item name="SMB [inbound]" is_enabled="true"/></rules_config></root>"#).unwrap();
+    assert_eq!(p.policy.rules[0].apps, ["Spooler"]);
+    assert_eq!(p.policy.rules[1].local, ["445".parse().unwrap()]);
+}

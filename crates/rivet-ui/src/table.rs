@@ -61,25 +61,70 @@ fn access_cell(
     on: bool,
     active: usize,
     zones: Option<&rivet_policy::ZoneAccess>,
+    compact: bool,
     p: Palette,
 ) -> gpui::Div {
+    const WIDTH: f32 = 236.;
     if let Some(zones) = zones {
+        let mixed = (on || zones.values().any(|a| *a == Action::Allow))
+            && zones.values().any(|a| *a == Action::Block);
+        if mixed && compact {
+            let names = |action| {
+                zones
+                    .iter()
+                    .filter(|(_, a)| **a == action)
+                    .map(|(z, _)| match z {
+                        rivet_policy::NetworkZone::Loopback => "Local",
+                        rivet_policy::NetworkZone::Lan => "LAN",
+                        rivet_policy::NetworkZone::LinkLocal => "Link",
+                        rivet_policy::NetworkZone::Cgnat => "VPN",
+                        rivet_policy::NetworkZone::Wan => "WAN",
+                    })
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            };
+            let allowed = if on {
+                "Все".to_string()
+            } else {
+                names(Action::Allow)
+            };
+            return div()
+                .w(px(WIDTH))
+                .flex_shrink_0()
+                .flex()
+                .gap_1()
+                .justify_center()
+                .child(status_badge(allowed, p.green, p.green_soft, p.green_border))
+                .child(status_badge(
+                    format!("Нет: {}", names(Action::Block)),
+                    p.red,
+                    p.red_soft,
+                    p.red_border,
+                ));
+        }
+        let badge = |label: String, fg, bg, border| {
+            status_badge(label, fg, bg, border)
+                .w_full()
+                .justify_center()
+                .h(px(if mixed { 18. } else { 22. }))
+        };
         let mut row = div()
-            .min_w(px(132.))
+            .w(px(WIDTH))
             .flex()
-            .gap_1()
+            .flex_col()
+            .gap(px(1.))
             .items_center()
             .flex_shrink_0()
             .text_size(px(11.));
         if on {
-            row = row.child(status_badge(
-                "Все сети",
+            row = row.child(badge(
+                "Все сети".into(),
                 p.green,
                 p.green_soft,
                 p.green_border,
             ))
         } else if zones.values().any(|a| *a == Action::Allow) {
-            row = row.child(status_badge(
+            row = row.child(badge(
                 zone_label(zones, Action::Allow, on),
                 p.green,
                 p.green_soft,
@@ -87,7 +132,7 @@ fn access_cell(
             ));
         }
         if zones.values().any(|a| *a == Action::Block) {
-            row = row.child(status_badge(
+            row = row.child(badge(
                 zone_label(zones, Action::Block, on),
                 p.red,
                 p.red_soft,
@@ -97,16 +142,24 @@ fn access_cell(
         return row;
     }
     let label = access_label(on, active);
-    let box_el = div().w(px(132.)).flex().items_center().flex_shrink_0();
+    let box_el = div()
+        .w(px(WIDTH))
+        .flex()
+        .justify_center()
+        .items_center()
+        .flex_shrink_0();
     if on {
-        box_el.child(status_badge(label, p.green, p.green_soft, p.green_border))
+        box_el.child(
+            status_badge(label, p.green, p.green_soft, p.green_border)
+                .w_full()
+                .justify_center(),
+        )
     } else if active > 0 {
-        box_el.child(status_badge(
-            label,
-            p.accent,
-            p.accent_soft,
-            p.accent_border,
-        ))
+        box_el.child(
+            status_badge(label, p.accent, p.accent_soft, p.accent_border)
+                .w_full()
+                .justify_center(),
+        )
     } else {
         box_el.child(
             div()
@@ -247,12 +300,12 @@ impl Desktop {
         self.model.rebuild();
         self.notice = if allowed {
             format!(
-                "Разрешено приложений: {} (изменено {changed}) · сохраните профиль",
+                "Разрешено приложений: {} (изменено {changed})",
                 indices.len()
             )
         } else {
             format!(
-                "Снято разрешение у приложений: {} (изменено {changed}) · сохраните профиль",
+                "Снято разрешение у приложений: {} (изменено {changed})",
                 indices.len()
             )
         };
@@ -294,7 +347,7 @@ impl Desktop {
                 if d.current >= d.model.doc.apps.len() {
                     d.current = d.model.doc.apps.len().saturating_sub(1);
                 }
-                d.notice = format!("Удалено приложений: {removed} · сохраните профиль");
+                d.notice = format!("Удалено приложений: {removed}");
                 cx.notify();
             });
         })
@@ -359,15 +412,9 @@ impl Desktop {
         self.folded[usize::from(enabled)] = false;
         self.model.rebuild();
         self.notice = if enabled {
-            format!(
-                "Включено правил: {} (изменено {changed}) · сохраните профиль",
-                indices.len()
-            )
+            format!("Включено правил: {} (изменено {changed})", indices.len())
         } else {
-            format!(
-                "Отключено правил: {} (изменено {changed}) · сохраните профиль",
-                indices.len()
-            )
+            format!("Отключено правил: {} (изменено {changed})", indices.len())
         };
     }
 
@@ -407,7 +454,7 @@ impl Desktop {
                 d.selected_rule = None;
                 d.selection_anchor = None;
                 d.drag_selecting = false;
-                d.notice = format!("Удалено правил: {removed} · сохраните профиль");
+                d.notice = format!("Удалено правил: {removed}");
                 cx.notify();
             });
         })
@@ -774,7 +821,7 @@ impl Desktop {
                 })
                 .when(self.settings.columns.apps_rules, |row| row.child(count))
                 .when(self.settings.columns.apps_access, |row| {
-                    row.child(access_cell(on, active, zones, p))
+                    row.child(access_cell(on, active, zones, compact_apps, p))
                 });
         } else {
             let r = &doc.rules[i - doc.apps.len()];
@@ -1472,7 +1519,7 @@ impl Desktop {
                                             } else {
                                                 d.model.clear_app_zone(&app, zone);
                                             }
-                                            d.notice = format!("{label} · сохраните изменения");
+                                            d.notice = label.to_string();
                                             cx.notify()
                                         })),
                                 );

@@ -59,9 +59,10 @@ fn valid_path(s: &str) -> bool {
     }
     // Bare Windows service name (e.g. Netbird, Dnscache).
     if !s.is_empty()
-        && !s.contains(['\\', '/', ':', '%', '*', '?', '|', ' ', '\0'])
+        && s.trim() == s
+        && !s.contains(['\\', '/', ':', '%', '*', '?', '|', '\0'])
         && s.bytes()
-            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-' | b'.'))
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-' | b'.' | b' '))
     {
         return true;
     }

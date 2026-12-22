@@ -56,7 +56,7 @@ pub fn personalization() -> Personalization {
 pub fn elevated() -> bool {
     unsafe { IsUserAnAdmin().as_bool() }
 }
-pub fn relaunch(source: Option<&std::path::Path>) -> Result<(), String> {
+pub fn relaunch(source: Option<&std::path::Path>, restarting: bool) -> Result<(), String> {
     let exe = std::env::current_exe().map_err(|e| e.to_string())?;
     let arg = match source {
         Some(p) if p.as_os_str().is_empty() => HSTRING::from("\"\""),
@@ -71,6 +71,13 @@ pub fn relaunch(source: Option<&std::path::Path>) -> Result<(), String> {
             HSTRING::from(quoted.as_os_str())
         }
         None => HSTRING::new(),
+    };
+    let arg = if restarting {
+        let mut args = std::ffi::OsString::from("--restart-elevated ");
+        args.push(arg.to_os_string());
+        HSTRING::from(args.as_os_str())
+    } else {
+        arg
     };
     let result = unsafe {
         ShellExecuteW(
@@ -268,4 +275,75 @@ mod tests {
         assert_eq!(&formatted[13..14], ":");
         assert_eq!(&formatted[16..17], ":");
     }
+}
+
+/// Auto-reset event scoped to the interactive Windows session. The first
+/// process owns it until exit, subsequent launches request activation.
+pub struct Instance(windows::Win32::Foundation::HANDLE);
+impl Instance {
+    pub fn acquire() -> Result<Option<Self>, String> {
+        Self::named(w!("Local\\Rivetwall.Desktop.Activate.v1"))
+    }
+    fn named(name: PCWSTR) -> Result<Option<Self>, String> {
+        use windows::Win32::{
+            Foundation::{ERROR_ALREADY_EXISTS, GetLastError},
+            System::Threading::{CreateEventW, SetEvent},
+        };
+        unsafe {
+            let event = Self(CreateEventW(None, false, false, name).map_err(|e| e.to_string())?);
+            if GetLastError() == ERROR_ALREADY_EXISTS {
+                SetEvent(event.0).map_err(|e| e.to_string())?;
+                return Ok(None);
+            }
+            Ok(Some(event))
+        }
+    }
+    pub fn poll(&self, hwnd: std::num::NonZeroIsize, minimize_to_tray: bool) {
+        use windows::Win32::{
+            Foundation::WAIT_OBJECT_0, System::Threading::WaitForSingleObject,
+            UI::WindowsAndMessaging::*,
+        };
+        let hwnd = HWND(hwnd.get() as *mut _);
+        unsafe {
+            if WaitForSingleObject(self.0, 0) == WAIT_OBJECT_0 {
+                let _ = ShowWindow(
+                    hwnd,
+                    if IsIconic(hwnd).as_bool() {
+                        SW_RESTORE
+                    } else {
+                        SW_SHOW
+                    },
+                );
+                let _ = SetForegroundWindow(hwnd);
+            } else if minimize_to_tray
+                && IsWindowVisible(hwnd).as_bool()
+                && IsIconic(hwnd).as_bool()
+            {
+                let _ = ShowWindow(hwnd, SW_HIDE);
+            }
+        }
+    }
+}
+impl Drop for Instance {
+    fn drop(&mut self) {
+        unsafe {
+            let _ = windows::Win32::Foundation::CloseHandle(self.0);
+        }
+    }
+}
+#[test]
+fn second_instance_signals_owner_and_releases_on_exit() {
+    use windows::Win32::{
+        Foundation::{WAIT_OBJECT_0, WAIT_TIMEOUT},
+        System::Threading::WaitForSingleObject,
+    };
+    let name = HSTRING::from(format!("Local\\Rivetwall.Test.{}", std::process::id()));
+    let first = Instance::named(PCWSTR(name.as_ptr())).unwrap().unwrap();
+    assert!(Instance::named(PCWSTR(name.as_ptr())).unwrap().is_none());
+    unsafe {
+        assert_eq!(WaitForSingleObject(first.0, 0), WAIT_OBJECT_0);
+        assert_eq!(WaitForSingleObject(first.0, 0), WAIT_TIMEOUT);
+    }
+    drop(first);
+    assert!(Instance::named(PCWSTR(name.as_ptr())).unwrap().is_some());
 }

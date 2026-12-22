@@ -21,6 +21,10 @@ pub(super) fn default_profile_path() -> Option<std::path::PathBuf> {
 }
 
 pub(super) fn load(file: Option<std::path::PathBuf>) -> Result<Loaded, String> {
+    load_profile(file, true)
+}
+
+fn load_profile(file: Option<std::path::PathBuf>, resume: bool) -> Result<Loaded, String> {
     let (bytes, title, seed_defaults) = match &file {
         Some(p) if p.as_os_str().is_empty() => (
             include_bytes!("../../../fixtures/empty.xml").to_vec(),
@@ -105,7 +109,7 @@ pub(super) fn load(file: Option<std::path::PathBuf>) -> Result<Loaded, String> {
         versions = db.list()?;
         if file.is_none() {
             model.head = versions.first().map(|v| v.id);
-        } else if !seed_defaults {
+        } else if resume && !seed_defaults {
             model.load_head(db)?;
             if let Some(id) = model.head {
                 if notice.is_empty() {
@@ -226,7 +230,7 @@ impl Desktop {
             .gap_3()
             .bg(rgb(p.surface))
             .child(div().text_color(rgb(p.text_secondary)).child(
-                "Выберите XML или контейнер .swc simplewall (с проверкой SHA-256) либо резервную копию JSON. Исходный файл не изменяется.",
+                "Выберите XML или контейнер .swc simplewall (с проверкой SHA-256) либо резервную копию JSON. Профиль будет сохранён и применён. Исходный файл не изменится.",
             ))
             .child(
                 div()
@@ -274,19 +278,21 @@ impl Desktop {
             .border_t_1()
             .border_color(rgb(p.border))
             .child(
-                btn_primary("load", "Открыть", None, p).on_click(cx.listener(|this, _, w, cx| {
-                    if this.opening {
-                        return;
-                    }
-                    let path = this.file_input.as_ref().unwrap().read(cx).value();
-                    let path = path.trim().trim_matches('"');
-                    if path.is_empty() {
-                        this.notice = "Введите путь к файлу".into();
-                        cx.notify();
-                        return;
-                    }
-                    this.pick_profile(Some(path.into()), w, cx)
-                })),
+                btn_primary("load", "Импортировать", None, p).on_click(cx.listener(
+                    |this, _, w, cx| {
+                        if this.opening {
+                            return;
+                        }
+                        let path = this.file_input.as_ref().unwrap().read(cx).value();
+                        let path = path.trim().trim_matches('"');
+                        if path.is_empty() {
+                            this.notice = "Введите путь к файлу".into();
+                            cx.notify();
+                            return;
+                        }
+                        this.pick_profile(Some(path.into()), w, cx)
+                    },
+                )),
             )
             .child(
                 btn_soft("empty", "Новый профиль", Some(I::FileText), p).on_click(cx.listener(
@@ -325,7 +331,7 @@ impl Desktop {
                 files: true,
                 directories: false,
                 multiple: false,
-                prompt: Some("Открыть профиль simplewall".into()),
+                prompt: Some("Выбрать профиль".into()),
             })
         });
         self.opening = true;
@@ -333,18 +339,22 @@ impl Desktop {
             let result = if let Some(path) = direct {
                 Some(
                     cx.background_executor()
-                        .spawn(async move { load(Some(path)) })
+                        .spawn(async move { load_profile(Some(path), false) })
                         .await,
                 )
             } else {
                 match response.unwrap().await {
                     Ok(Ok(Some(mut paths))) if !paths.is_empty() => {
                         let path = paths.remove(0);
-                        Some(
-                            cx.background_executor()
-                                .spawn(async move { load(Some(path)) })
-                                .await,
-                        )
+                        let _ = this.update_in(cx, |this, window, cx| {
+                            if let Some(input) = &this.file_input {
+                                input.update(cx, |s, cx| {
+                                    s.set_value(path.to_string_lossy().into_owned(), window, cx)
+                                });
+                                this.notice.clear();
+                            }
+                        });
+                        None
                     }
                     Ok(Err(e)) => Some(Err(e.to_string())),
                     _ => None,
@@ -361,16 +371,26 @@ impl Desktop {
                         this.notice = "Сначала завершите редактирование профиля".into()
                     }
                     Some(Ok(data)) => {
+                        if let Err(error) = data.model.backup() {
+                            this.notice = format!("Профиль не открыт · {error}");
+                            cx.notify();
+                            return;
+                        }
                         this.file_input = None;
-                        this.source = data.source;
-                        this.model = data.model;
+                        // Import is an edit of the current profile. Retain its revision
+                        // history so the user can restore the pre-import version.
+                        this.model.doc = data.model.doc;
+                        this.model.rebuild();
+
                         this.inspector_open = false;
                         this.missing.clear();
                         this.refresh(cx);
-                        this.store = data.store;
                         this.title = data.title;
-                        this.versions = data.versions;
-                        this.notice = data.notice;
+                        match this.save() {
+                            Ok(()) if !data.notice.is_empty() => this.notice = data.notice,
+                            Ok(()) => {}
+                            Err(e) => this.notice = e,
+                        }
                         this.current = 0;
                         this.selected_rule = None;
                         this.app_filter = table::AppFilter::All;

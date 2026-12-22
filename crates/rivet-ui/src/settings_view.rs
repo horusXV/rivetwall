@@ -130,7 +130,9 @@ impl Desktop {
                         btn_soft("import", "Импорт…", Some(I::FolderOpen), p).on_click(
                             cx.listener(|d, _, w, cx| {
                                 if d.model.dirty() || d.opening {
-                                    d.notice = "Сначала сохраните или отмените изменения".into()
+                                    d.notice =
+                                        "Дождитесь завершения импорта или повторите сохранение"
+                                            .into()
                                 } else {
                                     d.show_open(w, cx)
                                 }
@@ -330,7 +332,9 @@ impl Desktop {
                     cx.notify();
                 }),
                 cx,
-            ))
+            ));
+
+        let window_behavior = card("Закрытие и сворачивание", p)
             .child(
                 div()
                     .flex()
@@ -361,25 +365,24 @@ impl Desktop {
                     )
                     .child(
                         toggle_switch("set-tray", s.show_tray_icon, p).on_click(cx.listener(
-                            |this, _, w, cx| {
+                            |this, _, _, cx| {
                                 let next = !this.settings.show_tray_icon;
-                                this.settings.show_tray_icon = next;
                                 if next {
-                                    this.tray = raw_window_handle::HasWindowHandle::window_handle(w)
-                                        .ok()
-                                        .and_then(|h| match h.as_raw() {
-                                            raw_window_handle::RawWindowHandle::Win32(h) => {
-                                                rivet_windows::tray::TrayIcon::create(
-                                                    h.hwnd,
-                                                    this.status_known.then_some(this.filtering),
-                                                )
-                                                .ok()
-                                            }
-                                            _ => None,
-                                        });
+                                    match rivet_windows::tray::TrayIcon::create(
+                                        this.main_hwnd,
+                                        this.status_known.then_some(this.filtering),
+                                    ) {
+                                        Ok(tray) => this.tray = Some(tray),
+                                        Err(e) => {
+                                            this.notice = format!("Не удалось создать значок в трее · {e}");
+                                            cx.notify();
+                                            return;
+                                        }
+                                    }
                                 } else {
                                     this.tray = None;
                                 }
+                                this.settings.show_tray_icon = next;
                                 this.persist_settings();
                                 cx.notify();
                             },
@@ -388,11 +391,23 @@ impl Desktop {
             )
             .child(switch_row(
                 "set-min-tray",
-                "Сворачивать в трей вместо закрытия",
-                "Кнопка × прячет окно в трей (полный выход — через правый клик по иконке в трее)",
+                "При закрытии убирать окно в трей",
+                "Крестик скрывает окно. Для выхода выберите «Выход» в меню значка.",
                 s.minimize_to_tray,
                 Box::new(|this, v, cx| {
                     this.settings.minimize_to_tray = v;
+                    this.persist_settings();
+                    cx.notify();
+                }),
+                cx,
+            ))
+            .child(switch_row(
+                "set-hide-minimized",
+                "При сворачивании убирать окно в трей",
+                "Вместо кнопки на панели задач останется значок в трее. Для обоих действий нужен включённый значок.",
+                s.hide_on_minimize,
+                Box::new(|this, v, cx| {
+                    this.settings.hide_on_minimize = v;
                     this.persist_settings();
                     cx.notify();
                 }),
@@ -437,7 +452,7 @@ impl Desktop {
                 cx.listener(move |this, _, _, cx| {
                     this.model.doc.network_profile = np;
                     this.model.rebuild();
-                    this.notice = format!("Режим сети: {label} · сохраните профиль для применения");
+                    this.notice = format!("Режим сети: {label}");
                     cx.notify();
                 }),
             ));
@@ -1158,6 +1173,7 @@ impl Desktop {
                     )
                     .child(policy_card)
                     .child(appearance)
+                    .child(window_behavior)
                     .child(behavior)
                     .child(monitoring)
                     .child(maintenance),

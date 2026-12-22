@@ -275,7 +275,7 @@ impl Desktop {
             return;
         }
         if self.model.dirty() {
-            self.notice = "Сканирование · сохраните изменения перед применением".into();
+            self.notice = "Сканирование прервано из-за ошибки автосохранения".into();
             return;
         }
         let plan = compile_live(&self.model.policy, self.settings.ipcheck_enabled);

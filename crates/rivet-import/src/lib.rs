@@ -491,9 +491,9 @@ fn classify_entry(s: &str) -> Result<EntryKind, String> {
         return Ok(EntryKind::PackageSid(s.to_owned()));
     }
     // Bare Windows service name (e.g. CryptSvc, Dnscache, Netbird, wuauserv).
-    if !s.contains(['\\', '/', ':', '%', '*', '?', '|', ' '])
+    if !s.contains(['\\', '/', ':', '%', '*', '?', '|'])
         && s.bytes()
-            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-' | b'.'))
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-' | b'.' | b' '))
     {
         return Ok(EntryKind::Service(s.to_owned()));
     }
@@ -516,19 +516,48 @@ fn app_or_target(s: &str) -> Result<String, String> {
     }
 }
 
+fn drive_root(path: &str) -> bool {
+    matches!(path.as_bytes(), [drive,b':',b'\\'] if drive.is_ascii_alphabetic())
+}
+
+fn targets(s: &str) -> Result<Vec<String>, String> {
+    // simplewall writes a trailing separator. Empty scopes must never become global.
+    let apps: Vec<_> = s
+        .strip_suffix('|')
+        .unwrap_or(s)
+        .split('|')
+        .filter(|s| !drive_root(s))
+        .map(app_or_target)
+        .collect::<Result<_, _>>()?;
+    if apps.is_empty() {
+        return Err("Нет допустимых приложений у правила".into());
+    }
+    Ok(apps)
+}
+
 fn rule(n: Node) -> Result<Rule, String> {
     let name = required(n, "name")?.to_owned();
     let apps = match n.attribute("apps") {
         None => vec![],
-        Some(s) => s.split('|').map(app_or_target).collect::<Result<_, _>>()?,
+        Some(s) => targets(s)?,
     };
     let remote = match n.attribute("rule") {
         None => vec![Endpoint::default()],
-        Some(s) => s.split(';').map(str::parse).collect::<Result<_, _>>()?,
+        Some(s) => s
+            .strip_suffix(';')
+            .unwrap_or(s)
+            .split(';')
+            .map(str::parse)
+            .collect::<Result<_, _>>()?,
     };
     let local = match n.attribute("rule_local") {
         None => vec![],
-        Some(s) => s.split(';').map(str::parse).collect::<Result<_, _>>()?,
+        Some(s) => s
+            .strip_suffix(';')
+            .unwrap_or(s)
+            .split(';')
+            .map(str::parse)
+            .collect::<Result<_, _>>()?,
     };
     let direction = match n.attribute("dir").unwrap_or("0") {
         "0" => Direction::Out,
@@ -672,7 +701,11 @@ pub fn parse(bytes: &[u8]) -> Result<Profile, String> {
                         p.policy.app_zones.insert(path.to_lowercase(), zones);
                         EntryKind::App(path)
                     } else {
-                        classify_entry(required(item, "path")?)?
+                        let path = required(item, "path")?;
+                        if drive_root(path) {
+                            continue;
+                        }
+                        classify_entry(path)?
                     };
                     match entry {
                         EntryKind::App(path) => {
@@ -728,10 +761,13 @@ pub fn parse(bytes: &[u8]) -> Result<Profile, String> {
                     }
                 }
                 _ => {
-                    check(item, &["name", "is_enabled"])?;
+                    check(item, &["name", "is_enabled", "apps"])?;
                     let name = required(item, "name")?;
                     match rivet_policy::system_rule_by_name(name) {
-                        Some(r) => {
+                        Some(mut r) => {
+                            if let Some(raw) = item.attribute("apps") {
+                                r.apps = targets(raw)?;
+                            }
                             if enabled {
                                 p.policy.rules.push(r);
                             } else {

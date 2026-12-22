@@ -125,9 +125,12 @@ struct Desktop {
     model: Model,
     settings: rivet_core::AppSettings,
     system: inventory::System,
+    instance: rivet_windows::desktop::Instance,
+    main_hwnd: std::num::NonZeroIsize,
     tray: Option<rivet_windows::tray::TrayIcon>,
     updater: updates::State,
     autostart: bool,
+    failed_save: Option<rivet_core::Document>,
     exit_confirmed: bool,
     filtering: bool,
     personalization: rivet_windows::desktop::Personalization,
@@ -547,6 +550,10 @@ impl Desktop {
                     .timer(std::time::Duration::from_millis(300))
                     .await;
                 let keep_going = this.update(cx, |this, cx| {
+                    this.instance.poll(
+                        this.main_hwnd,
+                        this.settings.hide_on_minimize && this.tray.is_some(),
+                    );
                     let mut changed = this.handle_tray_commands(cx);
                     this.sync_tray_menu();
                     if last_slow.elapsed() < std::time::Duration::from_secs(1) {
@@ -647,10 +654,14 @@ impl Desktop {
             }
             let _ = view.update_in(cx, |d, w, cx| {
                 if d.model.dirty() || d.editor.is_some() || d.file_input.is_some() || d.opening {
-                    d.notice = "Сначала сохраните изменения".into()
+                    d.notice = "Завершите редактирование и проверьте автосохранение".into()
                 } else {
-                    match rivet_windows::desktop::relaunch(d.source.as_deref()) {
-                        Ok(()) => w.remove_window(),
+                    match rivet_windows::desktop::relaunch(d.source.as_deref(), true) {
+                        Ok(()) => {
+                            d.exit_confirmed = true;
+                            w.remove_window();
+                            cx.quit();
+                        }
                         Err(e) => d.notice = e,
                     }
                 }
@@ -670,7 +681,8 @@ impl Desktop {
         }
         if self.model.dirty() || self.editor.is_some() || self.opening {
             self.notice =
-                "Завершите редактирование и сохраните профиль перед включением защиты".into();
+                "Завершите редактирование и проверьте автосохранение перед включением защиты"
+                    .into();
             cx.notify();
             return;
         }
@@ -700,7 +712,7 @@ impl Desktop {
             }
         } else {
             if self.model.dirty() {
-                self.notice = "Сохраните изменения перед включением защиты".into();
+                self.notice = "Не удалось сохранить изменения перед включением защиты".into();
                 return;
             }
             let plan = runtime::compile_live(&self.model.policy, self.settings.ipcheck_enabled);
@@ -725,8 +737,16 @@ impl Desktop {
     }
 
     fn save(&mut self) -> Result<(), String> {
+        let result = self.persist_profile();
+        self.failed_save = result.is_err().then(|| self.model.doc.clone());
+        result
+    }
+    fn persist_profile(&mut self) -> Result<(), String> {
         let db = self.store.as_ref().map_err(Clone::clone)?;
-        let id = self.model.save_with_baseline(db)?;
+        let id = match self.model.head {
+            Some(id) if !self.model.dirty() => id,
+            _ => self.model.save_with_baseline(db)?,
+        };
         self.versions = db.list()?;
         if let Some(local) = profiles::default_profile_path()
             && let Some(parent) = local.parent()
@@ -769,7 +789,7 @@ impl Desktop {
 
     fn restore(&mut self, id: Option<i64>) -> Result<(), String> {
         if self.model.dirty() {
-            return Err("Сохраните или отмените правки перед восстановлением".into());
+            return Err("Повторите сохранение или отмените правки перед восстановлением".into());
         }
         self.model.restore(self.store.as_ref().ok(), id)?;
         self.current = 0;
@@ -779,7 +799,7 @@ impl Desktop {
         self.rule_filter = RuleFilter::All;
         self.switch(Tab::Apps);
         self.notice = if let Some(id) = id {
-            format!("Версия №{id} открыта как черновик. Сохраните её или отмените изменения.")
+            format!("Восстановлена версия №{id}")
         } else {
             "Исходный профиль".into()
         };
@@ -1391,12 +1411,13 @@ impl Render for Desktop {
 fn main() -> Result<(), String> {
     let args: Vec<std::ffi::OsString> = std::env::args_os().skip(1).collect();
     let skip_uac = args.iter().any(|a| a == "--no-uac");
+    let restarting = args.iter().any(|a| a == "--restart-elevated");
     let file = args
         .into_iter()
-        .find(|a| a != "--no-uac")
+        .find(|a| a != "--no-uac" && a != "--restart-elevated")
         .map(std::path::PathBuf::from);
     if !skip_uac && !rivet_windows::desktop::elevated() {
-        if rivet_windows::desktop::relaunch(file.as_deref()).is_ok() {
+        if rivet_windows::desktop::relaunch(file.as_deref(), false).is_ok() {
             return Ok(());
         }
         runtime::log_debug(
@@ -1404,6 +1425,20 @@ fn main() -> Result<(), String> {
             "Запрос UAC отменён пользователем — запуск без прав администратора",
         );
     }
+    // ShellExecute may start the elevated child before the original window exits.
+    let mut instance = rivet_windows::desktop::Instance::acquire()?;
+    if restarting && rivet_windows::desktop::elevated() {
+        for _ in 0..40 {
+            if instance.is_some() {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(50));
+            instance = rivet_windows::desktop::Instance::acquire()?;
+        }
+    }
+    let Some(instance) = instance else {
+        return Ok(());
+    };
     runtime::log_debug(
         "INFO",
         &format!(
@@ -1490,33 +1525,36 @@ fn main() -> Result<(), String> {
                         if rivet_windows::wfp_live::LiveWfpBackend::matches_plan(&plan){applied=Some(model.policy.clone());}
                     }
                     let event_sub = None;
-                    let tray = if settings.show_tray_icon {
+                    let raw_window_handle::RawWindowHandle::Win32(handle) =
                         raw_window_handle::HasWindowHandle::window_handle(window)
-                            .ok()
-                            .and_then(|h| match h.as_raw() {
-                                raw_window_handle::RawWindowHandle::Win32(h) => {
-                                    rivet_windows::tray::TrayIcon::create(
-                                        h.hwnd,
-                                        status_known.then_some(filtering),
-                                    )
-                                    .ok()
-                                }
-                                _ => None,
-                            })
+                            .expect("Windows handle").as_raw() else { unreachable!() };
+                    let main_hwnd = handle.hwnd;
+                    let tray = if settings.show_tray_icon {
+                        rivet_windows::tray::TrayIcon::create(main_hwnd, status_known.then_some(filtering)).ok()
                     } else {
                         None
                     };
                     let dedup_ms = settings.log_dedup_secs.clamp(1, 10) * 1_000;
                     let view = cx.new(|cx| {
+                        // Notifications also run when the main window is hidden. An editor
+                        // owns a separate form until Apply commits it to the model.
+                        cx.observe_self(|d: &mut Desktop, _| {
+                            if d.model.dirty()
+                                && d.failed_save.as_ref() != Some(&d.model.doc)
+                                && let Err(error) = d.save()
+                            {
+                                d.notice = error;
+                            }
+                        }).detach();
                         cx.observe(&target, |_, _, cx| cx.notify()).detach();
                         cx.observe(&query, |_, _, cx| cx.notify()).detach();
                         let mut d = Desktop {
                             settings,
                             system: Default::default(),
-                            tray,
+                            instance, main_hwnd, tray,
                             updater: updates::State::Idle,
                             autostart: false,
-                            exit_confirmed: false,
+                            exit_confirmed: false, failed_save: None,
                             filtering,
                             personalization,
                             source,
@@ -1612,7 +1650,7 @@ fn main() -> Result<(), String> {
                     window.on_window_should_close(cx, move |w, cx| {
                         let mut should_close = true;
                         let _ = weak_view.update(cx, |d, cx| {
-                            if d.exit_confirmed || skip_uac {
+                            if d.exit_confirmed {
                                 if let Some(handle) = d.notify_window.take() {
                                     let _ = handle.update(cx, |_, nw, _| nw.remove_window());
                                 }
@@ -1624,6 +1662,12 @@ fn main() -> Result<(), String> {
                                 .is_some_and(|t| t.take_exit_requested());
                             if !tray_exit && d.settings.minimize_to_tray && let Some(tray) = &d.tray {
                                 tray.hide_main_window();
+                                should_close = false;
+                                return;
+                            }
+                            if d.model.dirty() && let Err(e) = d.save() {
+                                d.notice = e;
+                                cx.notify();
                                 should_close = false;
                                 return;
                             }

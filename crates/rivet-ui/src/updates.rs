@@ -87,7 +87,7 @@ impl Desktop {
     fn install_update(&mut self, w: &mut Window, cx: &mut Context<Self>) {
         if self.model.dirty() || self.editor.is_some() || self.file_input.is_some() || self.opening
         {
-            self.notice = "Сначала сохраните изменения и закройте редактор".into();
+            self.notice = "Завершите редактирование и проверьте автосохранение".into();
             cx.notify();
             return;
         }
@@ -104,7 +104,7 @@ impl Desktop {
             }
             let _ = view.update_in(cx, |d, _, cx| {
                 if d.model.dirty() || d.editor.is_some() || d.file_input.is_some() || d.opening {
-                    d.notice = "Сначала сохраните изменения и закройте редактор".into();
+                    d.notice = "Завершите редактирование и проверьте автосохранение".into();
                 } else if let State::Ready(file) = &mut d.updater {
                     match file.launch() {
                         Ok(()) => {

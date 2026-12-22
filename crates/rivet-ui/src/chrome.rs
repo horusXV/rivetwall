@@ -208,7 +208,7 @@ impl Desktop {
                 .flex_shrink_0()
                 .flex()
                 .items_center()
-                .gap_2p5()
+                .gap_1p5()
                 .h(px(34.))
                 .px_2p5()
                 .rounded_lg()
@@ -219,6 +219,8 @@ impl Desktop {
                 .child(
                     div()
                         .flex_1()
+                        .min_w_0()
+                        .truncate()
                         .text_size(px(13.))
                         .font_weight(if active {
                             FontWeight::SEMIBOLD
@@ -231,11 +233,15 @@ impl Desktop {
             if self.settings.show_sidebar_counts
                 && let Some(n) = count
             {
-                row = row.child(count_pill(
-                    n.to_string(),
-                    if active { p.accent } else { p.text_muted },
-                    if active { p.surface } else { p.surface_alt },
-                ));
+                row = row.child(
+                    count_pill(
+                        n.to_string(),
+                        if active { p.accent } else { p.text_muted },
+                        if active { p.surface } else { p.surface_alt },
+                    )
+                    .w(px(40.))
+                    .flex_shrink_0(),
+                );
             }
             nav = nav.child(row.on_click(cx.listener(move |this, _, w, cx| {
                 if this.tab != tab {
@@ -452,7 +458,7 @@ impl Desktop {
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
         let p = self.palette();
-        let dirty = self.model.dirty();
+        let dirty = self.failed_save.is_some();
         let title = match self.tab {
             Tab::Connections => "Соединения",
             Tab::Apps => "Приложения",
@@ -497,38 +503,40 @@ impl Desktop {
 
         header = header.child(div().flex_1().h_full().window_control_area(Area::Drag));
 
-        if dirty {
-            header = header
-                .child(
-                    btn_ghost(
-                        "hdr-undo",
-                        if compact { "" } else { "Отменить" },
-                        Some(I::Undo),
-                        p,
-                    )
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.model.undo();
-                        this.current = 0;
-                        this.selected_rule = None;
-                        this.inspect_flow = None;
-                        this.notice = "Правки отменены".into();
-                        cx.notify()
-                    })),
+        if self.model.dirty() && dirty {
+            header = header.child(
+                btn_ghost(
+                    "hdr-undo",
+                    if compact { "" } else { "Отменить" },
+                    Some(I::Undo),
+                    p,
                 )
-                .child(
-                    btn_primary(
-                        "hdr-save",
-                        if compact { "" } else { "Сохранить" },
-                        Some(I::Save),
-                        p,
-                    )
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        if let Err(e) = this.save() {
-                            this.notice = e;
-                        }
-                        cx.notify()
-                    })),
-                );
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.model.undo();
+                    this.failed_save = None;
+                    this.current = 0;
+                    this.selected_rule = None;
+                    this.inspect_flow = None;
+                    this.notice = "Правки отменены".into();
+                    cx.notify()
+                })),
+            );
+        }
+        if dirty {
+            header = header.child(
+                btn_primary(
+                    "hdr-save",
+                    if compact { "" } else { "Повторить" },
+                    Some(I::Save),
+                    p,
+                )
+                .on_click(cx.listener(|this, _, _, cx| {
+                    if let Err(e) = this.save() {
+                        this.notice = e;
+                    }
+                    cx.notify()
+                })),
+            );
         }
 
         if matches!(self.tab, Tab::Apps | Tab::Connections) && !(compact && dirty) {

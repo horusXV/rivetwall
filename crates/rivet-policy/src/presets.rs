@@ -178,6 +178,23 @@ pub fn system_rules() -> Vec<(Rule, bool)> {
 pub fn system_rule_by_name(name: &str) -> Option<Rule> {
     let key = name.trim().to_ascii_lowercase();
     let rule = match key.as_str() {
+        "http" | "ssh" | "ftp" | "telnet" => {
+            let (title, ports): (_, &[&str]) = match key.as_str() {
+                "http" => ("HTTP", &["80", "443", "8000", "8008", "8080", "8443-8444"]),
+                "ssh" => ("SSH", &["22"]),
+                "ftp" => ("FTP", &["20-21"]),
+                _ => ("Telnet", &["23"]),
+            };
+            sys_rule(
+                title,
+                Some(6),
+                Direction::Out,
+                Family::Any,
+                ports,
+                None,
+                "simplewall",
+            )
+        }
         "imap/pop3/smtp" => sys_rule(
             "IMAP/POP3/SMTP",
             Some(6),
@@ -196,15 +213,19 @@ pub fn system_rule_by_name(name: &str) -> Option<Rule> {
             None,
             "Пакеты ICMPv4 (ping / диагностика сети)",
         ),
-        "smb [inbound]" => sys_rule(
-            "SMB [inbound]",
-            Some(6),
-            Direction::In,
-            Family::Any,
-            &["445"],
-            Some(NetworkZone::Lan),
-            "Входящие подключения SMB (общие папки)",
-        ),
+        "smb [inbound]" => {
+            let mut smb = sys_rule(
+                "SMB [inbound]",
+                Some(6),
+                Direction::In,
+                Family::Any,
+                &["*"],
+                Some(NetworkZone::Lan),
+                "Входящие подключения SMB (общие папки)",
+            );
+            smb.local.push("445".parse().unwrap());
+            smb
+        }
         "smb [outbound]" => sys_rule(
             "SMB [outbound]",
             Some(6),
@@ -237,15 +258,19 @@ pub fn system_rule_by_name(name: &str) -> Option<Rule> {
             r.service = Some("wlidsvc".into());
             r
         }
-        "printer service" => sys_rule(
-            "Printer Service",
-            Some(6),
-            Direction::Out,
-            Family::Any,
-            &["515", "631", "9100"],
-            Some(NetworkZone::Lan),
-            "Сетевая печать (Spooler / IPP / RAW 9100)",
-        ),
+        "printer service" => {
+            let mut printer = sys_rule(
+                "Printer Service",
+                Some(6),
+                Direction::Out,
+                Family::Any,
+                &["515", "631"],
+                Some(NetworkZone::Lan),
+                "Сетевая печать (Spooler / IPP)",
+            );
+            printer.apps.push("Spooler".into());
+            printer
+        }
         "rdp [outbound]" => sys_rule(
             "RDP [outbound]",
             Some(6),

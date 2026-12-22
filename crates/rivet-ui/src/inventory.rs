@@ -368,7 +368,7 @@ impl Desktop {
         self.selection_anchor = None;
         self.drag_selecting = false;
         self.notice = if added > 0 {
-            format!("Добавлено приложений в профиль: {added} · сохраните профиль")
+            format!("Добавлено приложений в профиль: {added}")
         } else {
             "Все выбранные приложения уже есть в профиле".into()
         };
@@ -400,12 +400,9 @@ impl Desktop {
             "UWP-пакетов"
         };
         self.notice = if allowed {
-            format!("Разрешено {kind}: {} · сохраните профиль", ids.len())
+            format!("Разрешено {kind}: {}", ids.len())
         } else {
-            format!(
-                "Снято разрешение у {kind}: {} · сохраните профиль",
-                ids.len()
-            )
+            format!("Снято разрешение у {kind}: {}", ids.len())
         };
     }
 
