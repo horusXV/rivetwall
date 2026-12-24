@@ -161,6 +161,9 @@ netsh wfp show state
 
 </details>
 
+### Code Signing Policy
+Free code signing provided by [SignPath.io](https://signpath.io/), certificate by [SignPath Foundation](https://signpath.org/). See [CODE_SIGNING.md](CODE_SIGNING.md) for details on signed artifacts, build provenance, team roles, and privacy policy.
+
 ---
 
 Based on [henrypp/simplewall](https://github.com/henrypp/simplewall). Licensed under [GPL-3.0](LICENSE).

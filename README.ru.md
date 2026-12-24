@@ -163,6 +163,9 @@ netsh wfp show state
 
 </details>
 
+### Политика подписи кода (Code Signing Policy)
+Бесплатная цифровая подпись кода предоставляется [SignPath.io](https://signpath.io/), сертификат — [SignPath Foundation](https://signpath.org/). Подробности о подписываемых файлах, сборке в CI, ролях команды и политике приватности описаны в [CODE_SIGNING.md](CODE_SIGNING.md).
+
 ---
 
 Основано на [henrypp/simplewall](https://github.com/henrypp/simplewall). Распространяется под лицензией [GPL-3.0](LICENSE).  
